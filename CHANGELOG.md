@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Pass each selected model's supported reasoning efforts to native Codex so
+  detached L2 calls can use `max` on both primary and fallback. The operator
+  probe also reports when native Codex leaves the output-token limit unenforced.
+
 ## 2.9.4 - 2026-11-23
 
 - Let the replying agent use an authorised skill when an optional Moon lookup

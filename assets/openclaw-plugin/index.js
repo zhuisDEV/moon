@@ -305,6 +305,7 @@ async function runRecallJudgement(api, settings, ctx, params, prompt) {
     sessionKey: ctx.sessionKey,
     workspaceDir: ctx.workspaceDir,
     signal: params.signal,
+    assertCurrent: () => assertRecallCurrent(ctx, params),
     maxTokens: 1024,
   });
   assertRecallCurrent(ctx, params);
@@ -815,9 +816,7 @@ function modelRunSessionIdentity(api, params, runId) {
   };
 }
 
-function modelStreamParams(api, selected, identity, maxTokens) {
-  if (!Number.isSafeInteger(maxTokens)) return undefined;
-  let runtime;
+function modelRuntimeId(api, selected, identity) {
   try {
     const configured = api?.runtime?.modelConfig?.resolveModelRuntimePolicy?.({
       config: isObject(api?.config) ? api.config : {},
@@ -826,11 +825,14 @@ function modelStreamParams(api, selected, identity, maxTokens) {
       agentId: identity.agentId,
       sessionKey: identity.sessionKey,
     });
-    runtime = configured?.policy?.id?.trim().toLowerCase();
+    return configured?.policy?.id?.trim().toLowerCase();
   } catch {
-    // This is only an output hint. Uncertain policy must not change the route.
-    return undefined;
+    return null;
   }
+}
+
+function modelStreamParams(runtime, selected, maxTokens) {
+  if (runtime === null || !Number.isSafeInteger(maxTokens)) return undefined;
   if (runtime === "openclaw") return { maxTokens };
   if (runtime && !["auto", "default"].includes(runtime)) return undefined;
   // OpenClaw 2026.9.7 treats every nonempty streamParams object as a provider
@@ -841,6 +843,61 @@ function modelStreamParams(api, selected, identity, maxTokens) {
   return selected.provider.trim().toLowerCase() === "openai"
     ? undefined
     : { maxTokens };
+}
+
+async function codexThinkingCapability(
+  { config, selected, agentId, workspaceDir, runtime },
+  loadSdk = () => import("openclaw/plugin-sdk/agent-runtime"),
+) {
+  if (
+    selected.provider.toLowerCase() !== "openai" ||
+    ![undefined, "auto", "default", "codex"].includes(runtime)
+  ) return undefined;
+  const capability = (row) => {
+    const efforts = row?.compat?.supportedReasoningEfforts;
+    if (
+      efforts !== null &&
+      !(Array.isArray(efforts) && efforts.every(nonEmptyString))
+    ) return;
+    return {
+      provider: "openai",
+      modelId: selected.model,
+      agentRuntime: "codex",
+      compat: { supportedReasoningEfforts: efforts?.slice() ?? null },
+    };
+  };
+  const nativeRow = (rows) =>
+    rows?.find((row) =>
+      row?.provider === "openai" && row.id === selected.model &&
+      row.nativeRuntime === "codex"
+    );
+  const provider = config?.models?.providers?.openai;
+  const configured = provider?.models?.find((row) =>
+    row?.id === selected.model
+  );
+  const api = configured?.api ?? provider?.api;
+  const baseUrl = configured?.baseUrl ?? provider?.baseUrl;
+  // A physical endpoint's capabilities apply only to that endpoint. The
+  // embedded runner checks this binding as well as provider, model and harness.
+  const authored = api === "openai-chatgpt-responses" ||
+      (runtime === "codex" && !api && !baseUrl)
+    ? capability(configured)
+    : undefined;
+  if (authored && baseUrl) authored.route = { api, baseUrl };
+  try {
+    const sdk = await loadSdk();
+    const scope = { config, agentId, workspaceDir, readOnly: true };
+    const snapshot = sdk.getPreparedModelCatalogSnapshot?.(scope);
+    const published = capability(nativeRow(snapshot?.routeVariants)) ??
+      capability(nativeRow(snapshot?.entries));
+    if (published) return published;
+    if (authored && !authored.route) return authored;
+    return capability(nativeRow(await sdk.loadPreparedModelCatalog?.(scope))) ??
+      authored;
+  } catch {
+    // Older hosts may lack the prepared catalogue SDK.
+    return authored;
+  }
 }
 
 function modelRunPreflight(api, modelRef, params = {}) {
@@ -970,6 +1027,20 @@ async function runOpenClawModel(api, settings, prompt, params = {}) {
     runId: id,
   });
   const timeoutMs = params.timeoutMs ?? settings.modelTimeoutMs;
+  const config = isObject(api?.config) ? api.config : {};
+  const workspaceDir = nonEmptyString(params.workspaceDir)
+    ? params.workspaceDir
+    : resolvePath(api, ".");
+  const runtime = modelRuntimeId(api, selected, identity);
+  const modelThinkingCapability = await codexThinkingCapability({
+    config,
+    selected,
+    agentId: identity.agentId,
+    workspaceDir,
+    runtime,
+  });
+  if (params.signal?.aborted) throw modelCancellationError();
+  params.assertCurrent?.();
   let result;
   try {
     result = await runner({
@@ -977,10 +1048,8 @@ async function runOpenClawModel(api, settings, prompt, params = {}) {
       // The identity makes the native thread ephemeral; detached persistence
       // separately keeps the OpenClaw transcript in memory.
       sessionPersistence: "detached",
-      workspaceDir: nonEmptyString(params.workspaceDir)
-        ? params.workspaceDir
-        : resolvePath(api, "."),
-      config: isObject(api?.config) ? api.config : {},
+      workspaceDir,
+      config,
       prompt,
       provider: selected.provider,
       model: selected.model,
@@ -996,13 +1065,9 @@ async function runOpenClawModel(api, settings, prompt, params = {}) {
       bootstrapContextMode: "lightweight",
       verboseLevel: "off",
       thinkLevel: reasoning,
+      modelThinkingCapability,
       reasoningLevel: "off",
-      streamParams: modelStreamParams(
-        api,
-        selected,
-        identity,
-        params.maxTokens,
-      ),
+      streamParams: modelStreamParams(runtime, selected, params.maxTokens),
       abortSignal: params.signal,
       silentExpected: true,
     });
@@ -5821,6 +5886,7 @@ export const __moonTest = {
   recordArguments,
   resolveSettings,
   parseModelReference,
+  codexThinkingCapability,
   runModelWithFallback,
   runOpenClawModel,
   summarizeCompaction,
