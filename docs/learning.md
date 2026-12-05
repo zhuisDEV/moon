@@ -102,6 +102,11 @@ effort such as `off` is unsupported by Astra, the adapter uses `low` for L1 and
 are rejected. Other providers still need to support the selected effort
 themselves. Use `low`, not `light`, for the lighter Astra effort.
 
+On native Codex, each detached learning attempt passes OpenClaw the selected
+model's advertised reasoning efforts. A retry on the fallback uses that model's
+own capability and the stage's `fallback_reasoning`. The learning receipt keeps
+`execution.observed.reasoning` at `null` when the host supplies no observation.
+
 Setting only `learning.l1.enabled=false` preserves evidence recording and allows
 L2 to process it later. OpenClaw's plugin-level `learningEnabled=false` disables
 both evidence recording and L2. Compaction continues to use its separate

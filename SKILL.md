@@ -132,6 +132,10 @@ names must be available to the user's host/account. Config validation makes no
 model call and does not verify credentials. Custom prompt files supplement fixed
 guards.
 
+When checking native Codex reasoning, compare the stage's primary or fallback
+request with the completed turn's `codex.turn.reasoning_effort` telemetry.
+Moon's receipt reports `null` when OpenClaw omits its own observation.
+
 L1 can learn a correction supported by the current turn. L2 can cite several
 original messages to resolve a reference or carry a value forward. When
 diagnosing an error, compare the original evidence, the proposed changes, the

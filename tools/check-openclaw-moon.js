@@ -46,6 +46,19 @@ export function scheduledState(batches, limit, hasEligible) {
   return "daily_limit_reached";
 }
 
+export function stageDiagnostics(settings) {
+  return {
+    model: settings.primaryModel,
+    requested_effort: settings.primaryReasoning,
+    fallback: settings.fallbackModel,
+    fallback_requested_effort: settings.fallbackModel
+      ? settings.fallbackReasoning
+      : null,
+    max_output_tokens: settings.maxOutputTokens,
+    native_codex_output_limit: "not_enforced",
+  };
+}
+
 async function inspect() {
   const now = Date.now();
   let since = now - 86_400_000;
@@ -155,7 +168,9 @@ async function inspect() {
       json_extract(outcome_json,'$.metadata.execution.identity') AS identity,
       json_extract(outcome_json,'$.metadata.execution.observed.model') AS observed_model,
       json_extract(outcome_json,'$.metadata.execution.observed.backend') AS observed_runtime,
-      json_extract(outcome_json,'$.metadata.execution.observed.reasoning') AS observed_effort
+      json_extract(outcome_json,'$.metadata.execution.observed.reasoning') AS observed_effort,
+      CASE json_extract(outcome_json,'$.metadata.execution.observed.backend')
+        WHEN 'codex' THEN 'not_enforced' ELSE 'unknown' END AS output_limit_enforcement
       FROM learning_runs WHERE status='committed' ORDER BY completed_at_ms DESC LIMIT 1`),
       sql(
         `SELECT count(*) AS recorded_turns, count(*) FILTER (WHERE learning_eligible) AS eligible,
@@ -255,11 +270,6 @@ async function inspect() {
       l1Activity.latest_error_ms < l1Activity.latest_attempt_ms,
     "latest_l1_attempt_in_window_failed",
   );
-  const stage = (s) => ({
-    model: s.primaryModel,
-    requested_effort: s.primaryReasoning,
-    fallback: s.fallbackModel,
-  });
   return {
     checked_at: new Date(now).toISOString(),
     failures,
@@ -275,13 +285,13 @@ async function inspect() {
       dead_embeddings: health.dead_embeddings,
     },
     l1: {
-      ...stage(l1),
+      ...stageDiagnostics(l1),
       since: new Date(since).toISOString(),
       turn_path: turns,
       metrics: l1Activity,
     },
     l2: {
-      ...stage(l2),
+      ...stageDiagnostics(l2),
       daily_at: schedule.daily_at,
       timezone: schedule.timezone,
       occurrence: key,

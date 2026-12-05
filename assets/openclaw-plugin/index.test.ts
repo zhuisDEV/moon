@@ -4084,6 +4084,33 @@ Deno.test({
     const newQuote =
       "Actually, the release colour for Project Canary is violet.";
     const key = "project:canary:release-colour";
+    const sol = "gpt-6.2-sol";
+    const terra = "gpt-6.1-terra";
+    const models = [
+      {
+        id: sol,
+        api: "openai-chatgpt-responses",
+        compat: { supportedReasoningEfforts: ["medium", "max"] },
+      },
+      {
+        id: terra,
+        api: "openai-chatgpt-responses",
+        compat: { supportedReasoningEfforts: ["low", "max"] },
+      },
+    ];
+    const config = await cli(["config", "show"]);
+    for (const stage of ["l1", "l2"]) {
+      Object.assign(config.learning[stage], {
+        enabled: true,
+        model: `openai/${sol}`,
+        reasoning: stage === "l2" ? "max" : "medium",
+        fallback_enabled: true,
+        fallback_model: `openai/${terra}`,
+        fallback_reasoning: stage === "l2" ? "max" : "low",
+      });
+    }
+    const dispatches: unknown[] = [];
+    const commits: unknown[] = [];
     let l1Runs = 0;
     let l2Runs = 0;
     let prepared: Record<string, unknown> | null = null;
@@ -4095,10 +4122,33 @@ Deno.test({
       if (String(params.prompt).startsWith("As the OpenClaw main model")) {
         return modelRunner()(params);
       }
-      if (String(params.prompt).includes("L2 memory curator")) {
+      const l2 = String(params.prompt).includes("L2 memory curator");
+      if ((l2 ? l2Runs : l1Runs) === 1 && params.model === sol) {
+        throw Object.assign(new Error("synthetic overload"), { status: 503 });
+      }
+      // The native model descriptor has no advertised efforts. OpenClaw only
+      // projects a prepared capability matching this provider, model and owner.
+      const capability = params.modelThinkingCapability as {
+        provider: string;
+        modelId: string;
+        agentRuntime: string;
+        compat: { supportedReasoningEfforts: string[] };
+      } | undefined;
+      const efforts = capability?.provider === params.provider &&
+          capability?.modelId === params.model &&
+          capability?.agentRuntime === "codex"
+        ? capability.compat.supportedReasoningEfforts
+        : undefined;
+      const requested = String(params.thinkLevel);
+      // Codex accepts low/medium on both fixture models. It omits max from
+      // turn/start unless the selected model advertises that additional level.
+      dispatches.push([
+        params.model,
+        efforts,
+        requested === "max" && !efforts?.includes("max") ? null : requested,
+      ]);
+      if (l2) {
         l2Runs += 1;
-        assertEquals(params.model, "gpt-6-astra");
-        assertEquals(params.thinkLevel, "xhigh");
         assert(prepared);
         const memories = prepared.memories as Array<Record<string, unknown>>;
         const evidence = prepared.evidence as Array<Record<string, unknown>>;
@@ -4135,8 +4185,6 @@ Deno.test({
         };
       }
       l1Runs += 1;
-      assertEquals(params.model, "gpt-6-astra");
-      assertEquals(params.thinkLevel, "low");
       return {
         payloads: [{
           text: JSON.stringify(
@@ -4157,10 +4205,32 @@ Deno.test({
         }],
       };
     });
+    Object.assign(api.config, {
+      models: {
+        providers: { openai: { agentRuntime: { id: "codex" }, models } },
+      },
+    });
+    Object.assign(api.runtime, {
+      modelConfig: {
+        resolveModelRuntimePolicy: () => ({ policy: { id: "codex" } }),
+      },
+    });
     api.runtime.system.runCommandWithTimeout = async (argv, options) => {
+      if (argv.includes("config") && argv.includes("show")) {
+        return { code: 0, stdout: JSON.stringify(config), stderr: "" };
+      }
       const result = await execute(argv, options);
       if (result.code === 0 && argv.includes("prepare")) {
         prepared = JSON.parse(result.stdout);
+      }
+      if (result.code === 0 && argv.includes("apply")) {
+        const { status, metadata } = JSON.parse(result.stdout);
+        commits.push([
+          status,
+          metadata.execution.requested.model,
+          metadata.execution.requested.reasoning,
+          metadata.execution.observed.reasoning,
+        ]);
       }
       return result;
     };
@@ -4258,9 +4328,6 @@ Deno.test({
       );
       assert(!JSON.stringify(rows).includes("Project Canary"));
     }
-    const config = await cli(["config", "show"]);
-    config.learning.l2.enabled = true;
-    config.learning.l2.fallback_enabled = false;
     const now = Date.parse("2026-09-13T19:00:00Z");
     assertEquals(
       (await __moonTest.runDailySynthesis(
@@ -4279,6 +4346,17 @@ Deno.test({
     );
     assertEquals(l1Runs, 3);
     assertEquals(l2Runs, 2);
+    assertEquals(dispatches, [
+      [sol, ["medium", "max"], "medium"],
+      [terra, ["low", "max"], "low"],
+      [sol, ["medium", "max"], "medium"],
+      [sol, ["medium", "max"], "max"],
+      [terra, ["low", "max"], "max"],
+    ]);
+    assertEquals(commits, [
+      ["committed", sol, "max", null],
+      ["committed", terra, "max", null],
+    ]);
     const status = await cli(["learning", "status"]);
     assertEquals(status.processed_evidence, 3);
     const packet = await cli([

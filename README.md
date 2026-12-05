@@ -44,7 +44,9 @@ preceding delivered reply and both sources' owners. The models judge meaning.
 Moon checks exact citations, privacy scope and current targets, saves linked
 changes together, and drains local embedding work. L1 and L2 have independent
 model and reasoning settings in `~/.moon/moon.toml`. L2 is **disabled by
-default**. OpenClaw owns authentication and model execution.
+default**. OpenClaw owns authentication and model execution. On native Codex,
+both primary and fallback learning attempts use the selected model's advertised
+reasoning efforts.
 
 With OpenClaw's native memory disabled, Moon can recall a user's private
 memories in a verified one-to-one Discord DM. The session must be isolated to

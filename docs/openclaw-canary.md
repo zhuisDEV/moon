@@ -54,7 +54,12 @@ deno run --no-prompt --allow-run tools/check-openclaw-moon.js
 ```
 
 The health report includes Gateway and Discord connectivity, Codex OAuth, Moon
-integrity, turn admissions and the current scheduled L2 batch. Pass
+integrity, turn admissions and the current scheduled L2 batch. Both stages show
+the requested primary and fallback efforts and the effective `max_output_tokens`
+setting. Moon omits the token hint for native Codex, reported as
+`native_codex_output_limit: "not_enforced"`. The latest committed L2 receipt
+shows `output_limit_enforcement` as `not_enforced` for an observed Codex backend
+and `unknown` when enforcement cannot be established. Pass
 `--since <ISO timestamp with timezone>` to count only turns since an upgrade.
 Successful retrievals with zero verified admissions mean those turns supplied no
 new private evidence for L1. An empty L2 window leaves no durable receipt. An
