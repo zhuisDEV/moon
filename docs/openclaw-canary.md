@@ -54,7 +54,12 @@ deno run --no-prompt --allow-run tools/check-openclaw-moon.js
 ```
 
 The health report includes Gateway and Discord connectivity, Codex OAuth, Moon
-integrity, turn admissions and the current scheduled L2 batch. Pass
+integrity, turn admissions and the current scheduled L2 batch. Both stages show
+the requested primary and fallback efforts and the effective `max_output_tokens`
+setting. Moon omits the token hint for native Codex, reported as
+`native_codex_output_limit: "not_enforced"`. The latest committed L2 receipt
+shows `output_limit_enforcement` as `not_enforced` for an observed Codex backend
+and `unknown` when enforcement cannot be established. Pass
 `--since <ISO timestamp with timezone>` to count only turns since an upgrade.
 Successful retrievals with zero verified admissions mean those turns supplied no
 new private evidence for L1. An empty L2 window leaves no durable receipt. An
@@ -360,7 +365,7 @@ The offline hash provider remains suitable only for plumbing tests. Production
 semantic acceptance uses the local multilingual provider and a representative
 recall corpus.
 
-Before deploying Moon 2.9.4, back up with the installed pre-upgrade binary,
+Before deploying Moon 2.9.5, back up with the installed pre-upgrade binary,
 retain configuration and rehearse schema 21 on a copy. Preserve the prior binary
 with its matching database backup. The signed release accepts schemas 6–21.
 Rollback to 2.9.0 requires its schema-20 backup. Follow the

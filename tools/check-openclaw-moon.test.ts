@@ -1,4 +1,32 @@
-import { scheduledState } from "./check-openclaw-moon.js";
+import { scheduledState, stageDiagnostics } from "./check-openclaw-moon.js";
+
+Deno.test("stage diagnostics identify the native Codex output limit for each learning stage", () => {
+  for (
+    const [primaryReasoning, fallbackReasoning, maxOutputTokens] of [
+      ["medium", "low", 8192],
+      ["max", "max", 32768],
+    ] as const
+  ) {
+    const settings = {
+      primaryModel: "openai/primary",
+      primaryReasoning,
+      fallbackModel: "openai/fallback",
+      fallbackReasoning,
+      maxOutputTokens,
+    };
+    const report = stageDiagnostics(settings);
+    if (
+      report.max_output_tokens !== maxOutputTokens ||
+      report.native_codex_output_limit !== "not_enforced" ||
+      report.requested_effort !== primaryReasoning ||
+      report.fallback_requested_effort !== fallbackReasoning
+    ) throw new Error("incorrect stage diagnostics");
+    if (
+      stageDiagnostics({ ...settings, fallbackModel: null })
+        .fallback_requested_effort !== null
+    ) throw new Error("unexpected effort for disabled fallback");
+  }
+});
 
 Deno.test("routine learning distinguishes no eligible work, queued evidence and stopped retries", () => {
   const cases = [

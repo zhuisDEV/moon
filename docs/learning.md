@@ -102,6 +102,11 @@ effort such as `off` is unsupported by Astra, the adapter uses `low` for L1 and
 are rejected. Other providers still need to support the selected effort
 themselves. Use `low`, not `light`, for the lighter Astra effort.
 
+On native Codex, each detached learning attempt passes OpenClaw the selected
+model's advertised reasoning efforts. A retry on the fallback uses that model's
+own capability and the stage's `fallback_reasoning`. The learning receipt keeps
+`execution.observed.reasoning` at `null` when the host supplies no observation.
+
 Setting only `learning.l1.enabled=false` preserves evidence recording and allows
 L2 to process it later. OpenClaw's plugin-level `learningEnabled=false` disables
 both evidence recording and L2. Compaction continues to use its separate
@@ -542,7 +547,7 @@ does not compile topics.
 
 ## Before deploying to an existing runtime
 
-Moon 2.9.4 accepts schemas 6 through 21 and migrates to schema 21. The migration
+Moon 2.9.5 accepts schemas 6 through 21 and migrates to schema 21. The migration
 links a human citation to a verified delivered proposal when both exist. Keep
 the pre-upgrade schema-20 backup for rollback to 2.9.0. L1/L2 introduced schema
 8; source storage, reviewed learning and topics add schemas 9–11,

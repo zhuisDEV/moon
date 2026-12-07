@@ -49,6 +49,89 @@ async function modelRun(
   );
 }
 
+Deno.test("Codex efforts come from the selected native catalogue row in the detached agent's scope", async () => {
+  const selected = { provider: "openai", model: "gpt-6.2-sol" };
+  const row = {
+    provider: "openai",
+    id: selected.model,
+    nativeRuntime: "codex",
+    compat: { supportedReasoningEfforts: ["medium", "max"] },
+  };
+  const wrongRows = [
+    { ...row, nativeRuntime: "openclaw" },
+    { ...row, provider: "another-provider" },
+    { ...row, id: "gpt-6.1-terra" },
+  ];
+  const lookup = (sdk: object) =>
+    __moonTest.codexThinkingCapability(
+      {
+        config: {},
+        selected,
+        agentId: "research",
+        workspaceDir: "/fixture",
+        runtime: undefined,
+      },
+      () => Promise.resolve(sdk),
+    );
+  const expected = {
+    provider: selected.provider,
+    modelId: selected.model,
+    agentRuntime: "codex",
+    compat: row.compat,
+  };
+  const calls: unknown[] = [];
+  equal(
+    await lookup({
+      getPreparedModelCatalogSnapshot(scope: unknown) {
+        calls.push(scope);
+        return { entries: wrongRows, routeVariants: [...wrongRows, row] };
+      },
+    }),
+    expected,
+  );
+  equal(calls, [{
+    config: {},
+    agentId: "research",
+    workspaceDir: "/fixture",
+    readOnly: true,
+  }]);
+  equal(
+    await lookup({ loadPreparedModelCatalog: () => [...wrongRows, row] }),
+    expected,
+  );
+  equal(await lookup({ loadPreparedModelCatalog: () => wrongRows }), undefined);
+});
+
+Deno.test("configured effort metadata stays bound to its ChatGPT endpoint", async () => {
+  const selected = { provider: "openai", model: "sol" };
+  const baseUrl = "https://fixture.invalid";
+  const compat = { supportedReasoningEfforts: ["max"] };
+  const lookup = (api?: string, baseUrl?: string, runtime = "codex") => {
+    const openai = { api, baseUrl, models: [{ id: "sol", compat }] };
+    return __moonTest.codexThinkingCapability({
+      config: { models: { providers: { openai } } },
+      selected,
+      agentId: "research",
+      workspaceDir: "/fixture",
+      runtime,
+    }, () => Promise.resolve({}));
+  };
+  const native = {
+    provider: "openai",
+    modelId: "sol",
+    agentRuntime: "codex",
+    compat,
+  };
+  equal(await lookup("openai-chatgpt-responses", baseUrl), {
+    ...native,
+    route: { api: "openai-chatgpt-responses", baseUrl },
+  });
+  equal(await lookup("openai-responses"), undefined);
+  equal(await lookup(), native);
+  equal(await lookup(undefined, undefined, "openclaw"), undefined);
+  equal(await lookup(undefined, baseUrl), undefined);
+});
+
 Deno.test("output hint must not disqualify native OpenAI authentication", async () => {
   equal(officialOpenAiPolicy({ maxTokens: 4096 }), {
     runtime: "openclaw",
