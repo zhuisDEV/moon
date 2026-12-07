@@ -4016,10 +4016,9 @@ printf '%s\n' '{"action":"stop","ok":true}'
     #[test]
     #[cfg(unix)]
     fn gateway_stop_waits_for_transient_writers_and_propagates_inspection_errors() {
-        let temp = tempfile::tempdir().unwrap();
-        let executable = temp.path().join("openclaw");
-        write_new_file(&executable, b"#!/bin/sh\nexit 0\n", 0o700).unwrap();
-        let openclaw = SystemOpenClaw { executable };
+        let openclaw = SystemOpenClaw {
+            executable: PathBuf::from("/usr/bin/true"),
+        };
         let checks = std::cell::Cell::new(0);
         openclaw
             .stop_with_worker_check(|| {

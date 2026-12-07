@@ -1,10 +1,19 @@
 # Changelog
 
-## Unreleased
+## 2.9.5 - 2026-12-07
 
-- Pass each selected model's supported reasoning efforts to native Codex so
-  detached L2 calls can use `max` on both primary and fallback. The operator
-  probe also reports when native Codex leaves the output-token limit unenforced.
+- Pass each selected model's supported reasoning efforts to native Codex.
+  Detached L2 calls now honour `max` on both the primary and fallback models
+  when supported. L1 continues to honour its own reasoning settings.
+- Show the requested reasoning for each learning route in the operator probe and
+  report when native Codex leaves the output-token limit unenforced.
+- Update the release-signature dependency `curve25519-dalek` to 5.1.0 for
+  RUSTSEC-2026-0620.
+
+Moon 2.9.5 uses schema **21** and accepts signed updates from schemas **6–21**.
+The six-file compatibility bundle refreshes the managed OpenClaw skill.
+**Refresh separately installed copies of `SKILL.md`** and use the guides from
+this tag.
 
 ## 2.9.4 - 2026-11-23
 
