@@ -11,6 +11,8 @@
   approvals and the revisions they changed. [Audit guide](docs/vault-audit.md)
 - Signed updater checks support the built-in context engine and preserve its
   selected memory provider across upgrade and rollback.
+- The release candidate requires serde_json 1.0.157 or later for its JSON
+  parsing fixes.
 
 ## 2.9.5 - 2026-12-07
 
