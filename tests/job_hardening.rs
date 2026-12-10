@@ -325,6 +325,10 @@ fn schema_thirteen_is_additive_atomic_and_preserves_jobs_and_accepted_topic() {
         let connection = Connection::open(&path).unwrap();
         connection
             .execute_batch(concat!(
+                concat!(
+                    include_str!("fixtures/pre_weekly_schema.sql"),
+                    include_str!("fixtures/pre_relationship_schema.sql")
+                ),
                 include_str!("fixtures/pre_speaker_schema.sql"),
                 include_str!("fixtures/pre_audience_schema.sql")
             ))
@@ -352,7 +356,10 @@ fn schema_thirteen_is_additive_atomic_and_preserves_jobs_and_accepted_topic() {
                 .unwrap();
         }
         let store = Store::open(&path, 64).unwrap();
-        assert_eq!(store.health().unwrap().schema_version, 21);
+        assert_eq!(
+            store.health().unwrap().schema_version,
+            moon::store::SCHEMA_VERSION
+        );
         assert!(store.health().unwrap().ok);
         assert_eq!(
             store.topic_get(SCOPE, "published-topic").unwrap(),

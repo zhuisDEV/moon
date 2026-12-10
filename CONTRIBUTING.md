@@ -43,6 +43,14 @@ Ordinary CI uses no provider credentials or model calls. The optional
 operator check with a bounded usage budget; it is not a replacement for offline
 tests.
 
+For vault changes, build the candidate and run the
+[public-tool Gateway tests](docs/public-vault.md#reproduce-on-the-stock-gateway).
+For write or intake changes, run the
+[signed-in chat and learning restart probes](docs/vault-writes.md#isolated-verification).
+Use the [2.9.5 baseline](docs/vault-host-baseline.md) for comparison with the
+release. Both use a loopback model fixture and fresh databases. The Rust CLI and
+adapter suites exercise the publication boundary without an installed Gateway.
+
 See [RELEASE.md](RELEASE.md) for clean provenance, four-platform validation and
 the protected signed-release process. See
 [Getting started](docs/getting-started.md) for user installation rather than

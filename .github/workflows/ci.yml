@@ -114,6 +114,8 @@ jobs:
         run: deno test --no-config --no-remote tools/check-openclaw-moon.test.ts
       - name: Test source-learning canary contracts without auth or inference
         run: deno test --no-config --no-remote tools/source-learning-canary.test.ts
+      - name: Test vault access guards and latency budgets
+        run: deno test --no-config --no-remote tools/vault-tool-probe.test.ts tools/vault-baseline.test.ts tools/vault-qualify.test.ts tools/vault-field-pilot.test.ts
 
   security:
     runs-on: ubuntu-24.04

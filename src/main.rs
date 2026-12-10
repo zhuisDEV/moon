@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
+use moon::learning::DistillBatchProposal;
 use moon::redaction::redact_text;
 use moon::{
     ContextRequest, DistillInput, EmbeddingProvider, EvidenceInput, HashEmbedding, IngestDocument,
@@ -47,6 +48,8 @@ enum Command {
     Config(ConfigArgs),
     /// Manage audience-bound memory, explicit publication, and legacy quarantine.
     Privacy(PrivacyArgs),
+    /// Read public records, save an admitted private request, or audit explicit writes.
+    Vault(VaultArgs),
     /// Store one structured canonical memory.
     Remember(RememberArgs),
     /// Record one completed session as immutable, secret-scrubbed evidence.
@@ -95,6 +98,70 @@ enum Command {
     Serve(ServeArgs),
     /// Check for or apply a signed compatibility-set update.
     Update(UpdateArgs),
+}
+
+#[derive(Debug, Args)]
+struct VaultArgs {
+    #[command(subcommand)]
+    command: VaultCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum VaultCommand {
+    /// Write a portable audit archive for one exact scope (local operator only).
+    AuditExport {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Verify an audit archive offline, optionally pinning its scope and transfer digest.
+    AuditVerify {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        sha256: Option<String>,
+    },
+    /// Return up to five public matches for the plain-text query on stdin.
+    Search,
+    /// Open only the exact published wording identified by a search reference.
+    Read {
+        #[arg(long)]
+        reference: String,
+    },
+    /// Find public categories by name, alias or opaque category reference on stdin.
+    Browse {
+        #[arg(long)]
+        after: Option<String>,
+    },
+    /// Inspect the retained history of a category within an operator-selected scope.
+    CategoryHistory {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        reference: String,
+    },
+    /// Follow the reviewed public links and backlinks of an exact publication.
+    Links {
+        #[arg(long)]
+        reference: String,
+    },
+    /// Trusted local inspection of links for an exact scoped document.
+    InspectLinks {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        document_id: i64,
+    },
+    /// Commit an explicitly requested, privately attributed save or correction from JSON stdin.
+    Write,
+    /// Operator only: inspect an explicit record's retained write receipts and source wording.
+    History {
+        #[arg(long)]
+        reference: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -266,6 +333,9 @@ enum SourceLearningCommand {
     },
     /// Submit versioned JSON containing only proposed verbatim source quotes.
     Submit {
+        /// Enrol this exact proposal for a separate nightly model review.
+        #[arg(long)]
+        allow_model_review: bool,
         #[arg(long)]
         scope: String,
         #[arg(long)]
@@ -408,6 +478,9 @@ enum TopicCommand {
     },
     /// Submit typed proposed statements for separate operator review.
     Submit {
+        /// Enrol this exact proposal for a separate nightly model review.
+        #[arg(long)]
+        allow_model_review: bool,
         #[arg(long)]
         scope: String,
         #[arg(long)]
@@ -658,6 +731,12 @@ struct RecordArgs {
     /// Verified admission for an accepted human turn.
     #[arg(long, conflicts_with_all = ["audience_json", "scope"])]
     admission_key: Option<String>,
+    /// Atomically queue L1 extraction of a newly admitted user turn.
+    #[arg(long, requires = "admission_key")]
+    queue_l1: bool,
+    /// Reserve original evidence for its authenticated explicit write; exclude from extraction.
+    #[arg(long, requires = "admission_key", conflicts_with = "queue_l1")]
+    explicit_write: bool,
     /// Verified reader set provided by the local host.
     #[arg(long)]
     audience_json: Option<String>,
@@ -714,8 +793,106 @@ struct LearningArgs {
     command: LearningCommand,
 }
 
+#[derive(Debug, Args)]
+struct ReviewAttempt {
+    #[arg(long)]
+    job_id: i64,
+    #[arg(long)]
+    lease_token: String,
+}
+
 #[derive(Debug, Subcommand)]
 enum LearningCommand {
+    /// Check whether an embedding worker can claim a chunk now, without loading a model.
+    EmbeddingReady,
+    /// Inspect the weekly organisation backlog and the latest occurrence.
+    WeeklyStatus,
+    /// Lease one weekly proposer or reviewer call.
+    WeeklyPrepare {
+        #[arg(long)]
+        occurrence: String,
+        #[arg(long)]
+        before_ms: i64,
+        #[arg(long, default_value_t = 8)]
+        batch_size: usize,
+        #[arg(long, default_value_t = 4)]
+        max_batches: usize,
+        #[arg(long, default_value_t = 8)]
+        max_calls: usize,
+        #[arg(long, default_value_t = 300_000)]
+        lease_ms: i64,
+    },
+    /// Submit a weekly organisation proposal from JSON stdin.
+    WeeklyPropose(ReviewAttempt),
+    /// Submit an independent judgement on the exact weekly proposal.
+    WeeklyReview(ReviewAttempt),
+    /// Release a failed weekly model attempt.
+    WeeklyFail {
+        #[command(flatten)]
+        attempt: ReviewAttempt,
+        #[arg(long)]
+        retry_fallback: bool,
+    },
+    /// Lease one enrolled source or topic proposal for independent nightly review.
+    KnowledgePrepare {
+        #[arg(long)]
+        occurrence: String,
+        #[arg(long)]
+        before_ms: i64,
+        #[arg(long, default_value_t = 300_000)]
+        lease_ms: i64,
+    },
+    /// Apply an independent review to the exact current proposal and evidence.
+    KnowledgeDecide {
+        #[arg(long)]
+        lease_token: String,
+        #[arg(long)]
+        packet_hash: String,
+        #[arg(long, value_parser = ["accept", "hold"])]
+        decision: String,
+    },
+    /// Lease one pair or independent review for a bounded relationship pass.
+    LinkPrepare {
+        #[arg(long)]
+        l2_only: bool,
+        #[arg(long, value_parser = ["l1", "l2"])]
+        stage: String,
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        #[arg(long)]
+        occurrence: Option<String>,
+        #[arg(long, default_value_t = 300_000)]
+        lease_ms: i64,
+        #[arg(long)]
+        before_ms: Option<i64>,
+    },
+    /// Submit a detached proposer's judgement on the leased originals.
+    LinkPropose(ReviewAttempt),
+    /// Independently review a fingerprinted relationship proposal.
+    LinkReview(ReviewAttempt),
+    /// Release an unsuccessful relationship model attempt.
+    LinkFail(ReviewAttempt),
+    /// Lease a pending accepted human turn for detached L1 extraction.
+    L1Prepare {
+        #[arg(long)]
+        session_id: Option<String>,
+        #[arg(long, default_value_t = 300_000)]
+        lease_ms: i64,
+    },
+    /// Commit the stdin proposal batch and its L1 receipt atomically.
+    L1Apply {
+        #[arg(long)]
+        session_id: String,
+        #[arg(long)]
+        lease_token: String,
+    },
+    /// Release a failed attempt for delayed retry.
+    L1Fail {
+        #[arg(long)]
+        session_id: String,
+        #[arg(long)]
+        lease_token: String,
+    },
     Prepare {
         #[arg(long)]
         run_key: String,
@@ -1161,6 +1338,20 @@ fn json_version_info() -> Result<moon::version::VersionInfo> {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if let Command::Vault(VaultArgs {
+        command:
+            VaultCommand::AuditVerify {
+                bundle,
+                scope,
+                sha256,
+            },
+    }) = &cli.command
+    {
+        return emit(
+            &moon::audit::verify(bundle, scope.as_deref(), sha256.as_deref())?,
+            cli.json,
+        );
+    }
     let home = resolve_home(cli.home.as_deref())?;
     if let Command::Update(args) = &cli.command {
         return run_update(&home, cli.dimensions, cli.json, args);
@@ -1221,7 +1412,9 @@ fn run(cli: Cli) -> Result<()> {
     let read_only_learning = matches!(
         &cli.command,
         Command::Learning(LearningArgs {
-            command: LearningCommand::Status
+            command: LearningCommand::EmbeddingReady
+                | LearningCommand::Status
+                | LearningCommand::WeeklyStatus
                 | LearningCommand::Deferred { .. }
                 | LearningCommand::Related { .. }
                 | LearningCommand::Prepare { preview: true, .. }
@@ -1239,13 +1432,69 @@ fn run(cli: Cli) -> Result<()> {
                 | PrivacyCommand::List { .. }
         })
     );
-    let mut store = if read_only_learning || privacy_read {
+    let mut store = if read_only_learning
+        || privacy_read
+        || matches!(
+            &cli.command,
+            Command::Vault(VaultArgs {
+                command: VaultCommand::AuditExport { .. }
+                    | VaultCommand::Search
+                    | VaultCommand::Browse { .. }
+                    | VaultCommand::CategoryHistory { .. }
+                    | VaultCommand::Read { .. }
+                    | VaultCommand::Links { .. }
+                    | VaultCommand::InspectLinks { .. }
+                    | VaultCommand::History { .. },
+            })
+        ) {
         Store::open_existing(&database, cli.dimensions)?
     } else {
         Store::open(&database, cli.dimensions)?
     };
 
     match cli.command {
+        Command::Vault(args) => match args.command {
+            VaultCommand::AuditExport { scope, output } => {
+                emit(&moon::audit::export(&store, &scope, &output)?, cli.json)
+            }
+            VaultCommand::AuditVerify { .. } => {
+                unreachable!("offline verification handled before opening Moon")
+            }
+            VaultCommand::Write => {
+                let input = serde_json::from_str(&read_bounded_stdin("vault write")?)
+                    .map_err(|_| anyhow::anyhow!("invalid vault write request"))?;
+                emit(&store.vault_write(&input)?, cli.json)
+            }
+            VaultCommand::History { reference } => {
+                emit(&store.vault_write_history(&reference)?, cli.json)
+            }
+            VaultCommand::Search => {
+                let records = store.vault_search(&read_bounded_stdin("vault query")?)?;
+                emit(&serde_json::json!({ "records": records }), cli.json)
+            }
+            VaultCommand::Browse { after } => {
+                let page = store.vault_browse_categories_page(
+                    &read_bounded_stdin("category query")?,
+                    after.as_deref(),
+                )?;
+                emit(&page, cli.json)
+            }
+            VaultCommand::CategoryHistory { scope, reference } => {
+                emit(&store.vault_category_history(&scope, &reference)?, cli.json)
+            }
+            VaultCommand::InspectLinks { scope, document_id } => {
+                let links = store.vault_relations(&scope, document_id)?;
+                emit(&serde_json::json!({ "links":links }), cli.json)
+            }
+            VaultCommand::Links { reference } => {
+                let links = store.vault_public_relations(&reference)?;
+                emit(&serde_json::json!({ "links": links }), cli.json)
+            }
+            VaultCommand::Read { reference } => {
+                let record = store.vault_read(&reference)?;
+                emit(&serde_json::json!({ "record": record }), cli.json)
+            }
+        },
         Command::Init => emit(
             &serde_json::json!({
                 "ok": true,
@@ -1415,7 +1664,7 @@ fn run(cli: Cli) -> Result<()> {
                     cli.json,
                 );
             }
-            let outcome = store.record_turn_evidence(
+            let outcome = store.record_turn_intake(
                 EvidenceInput {
                     session_id: args.session_id,
                     scope: scope.clone(),
@@ -1425,6 +1674,13 @@ fn run(cli: Cli) -> Result<()> {
                     metadata_json: args.metadata_json,
                 },
                 args.admission_key.as_deref(),
+                if args.explicit_write {
+                    moon::memory::IntakeMode::ExplicitWrite
+                } else if args.queue_l1 && moon::config::load(&home)?.learning.l1.enabled {
+                    moon::memory::IntakeMode::QueueL1
+                } else {
+                    moon::memory::IntakeMode::EvidenceOnly
+                },
             )?;
             let mut response = serde_json::to_value(outcome)?;
             response["scope"] = scope.into();
@@ -1468,32 +1724,9 @@ fn run(cli: Cli) -> Result<()> {
             emit(&outcome, cli.json)
         }
         Command::DistillBatch(args) => {
-            let payload: DistillBatchPayload =
-                serde_json::from_str(&read_bounded_stdin("distillation batch")?)
-                    .context("distillation batch must be valid JSON")?;
-            let proposals = match payload {
-                DistillBatchPayload::Array(proposals) => proposals,
-                DistillBatchPayload::Object { memories } => memories,
-            };
-            if proposals.len() > 32 {
-                anyhow::bail!("distillation batch may contain at most 32 proposals");
-            }
-            let inputs = proposals
+            let inputs = read_distill_proposals()?
                 .into_iter()
-                .map(|proposal| DistillInput {
-                    canonical_key: proposal.canonical_key,
-                    memory_kind: proposal.kind,
-                    scope: args.scope.clone(),
-                    title: proposal.title,
-                    content: proposal.content,
-                    importance: proposal.importance,
-                    confidence: proposal.confidence,
-                    pinned: proposal.pinned,
-                    evidence_session_id: args.session_id.clone(),
-                    evidence_quote: proposal.evidence_quote,
-                    supersedes: proposal.supersedes_document_id,
-                    valid_until_ms: proposal.valid_until_ms,
-                })
+                .map(|p| p.into_input(&args.scope, &args.session_id))
                 .collect();
             let outcomes = store.distill_batch(inputs)?;
             emit(
@@ -1505,7 +1738,103 @@ fn run(cli: Cli) -> Result<()> {
             )
         }
         Command::Learning(args) => {
+            let review_link = matches!(&args.command, LearningCommand::LinkReview(_));
             let outcome = match args.command {
+                LearningCommand::EmbeddingReady => {
+                    serde_json::json!({"ready":store.has_ready_embeddings()?})
+                }
+                LearningCommand::WeeklyStatus => moon::weekly::status(&store)?,
+                LearningCommand::WeeklyPrepare {
+                    occurrence,
+                    before_ms,
+                    batch_size,
+                    max_batches,
+                    max_calls,
+                    lease_ms,
+                } => moon::weekly::prepare(
+                    &mut store,
+                    &occurrence,
+                    before_ms,
+                    batch_size,
+                    max_batches,
+                    max_calls,
+                    lease_ms,
+                )?,
+                LearningCommand::WeeklyPropose(attempt) => moon::weekly::propose(
+                    &mut store,
+                    attempt.job_id,
+                    &attempt.lease_token,
+                    read_weekly_decision()?,
+                )?,
+                LearningCommand::WeeklyReview(attempt) => moon::weekly::review(
+                    &mut store,
+                    attempt.job_id,
+                    &attempt.lease_token,
+                    read_weekly_decision()?,
+                )?,
+                LearningCommand::WeeklyFail {
+                    attempt,
+                    retry_fallback,
+                } => moon::weekly::fail(
+                    &mut store,
+                    attempt.job_id,
+                    &attempt.lease_token,
+                    retry_fallback,
+                )?,
+                LearningCommand::KnowledgePrepare {
+                    occurrence,
+                    before_ms,
+                    lease_ms,
+                } => store.knowledge_review_prepare(&occurrence, before_ms, lease_ms)?,
+                LearningCommand::KnowledgeDecide {
+                    lease_token,
+                    packet_hash,
+                    decision,
+                } => store.knowledge_review_decide(&lease_token, &packet_hash, &decision)?,
+                LearningCommand::LinkPrepare {
+                    stage,
+                    limit,
+                    occurrence,
+                    lease_ms,
+                    before_ms,
+                    l2_only,
+                } => moon::relationships::review::prepare(
+                    &mut store,
+                    &stage,
+                    limit,
+                    occurrence.as_deref(),
+                    lease_ms,
+                    before_ms,
+                    l2_only,
+                )?,
+                LearningCommand::LinkPropose(attempt) | LearningCommand::LinkReview(attempt) => {
+                    let input =
+                        serde_json::from_str(&read_bounded_stdin("relationship judgement")?)
+                            .map_err(|_| anyhow::anyhow!("invalid relationship judgement"))?;
+                    let command = if review_link {
+                        moon::relationships::review::adjudicate
+                    } else {
+                        moon::relationships::review::propose
+                    };
+                    command(&mut store, attempt.job_id, &attempt.lease_token, input)?
+                }
+                LearningCommand::LinkFail(attempt) => moon::relationships::review::fail(
+                    &mut store,
+                    attempt.job_id,
+                    &attempt.lease_token,
+                )?,
+                LearningCommand::L1Prepare {
+                    session_id,
+                    lease_ms,
+                } => store.l1_prepare(session_id.as_deref(), lease_ms)?,
+                LearningCommand::L1Apply {
+                    session_id,
+                    lease_token,
+                } => store.l1_apply(&session_id, &lease_token, read_distill_proposals()?)?,
+                LearningCommand::L1Fail {
+                    session_id,
+                    lease_token,
+                } => store.l1_fail(&session_id, &lease_token)?,
                 LearningCommand::Prepare {
                     run_key,
                     limit,
@@ -2016,6 +2345,7 @@ fn run_source_learning(
 ) -> Result<serde_json::Value> {
     match command {
         SourceLearningCommand::Submit {
+            allow_model_review,
             scope,
             job_id,
             lease_token,
@@ -2029,7 +2359,13 @@ fn run_source_learning(
                     })?;
             input.validate()?;
             let mut store = open_source_store(database, dimensions, false)?;
-            store.source_learning_submit(scope, job_id, lease_token, input)
+            store.source_learning_submit_for_review(
+                scope,
+                job_id,
+                lease_token,
+                input,
+                *allow_model_review,
+            )
         }
         SourceLearningCommand::Prepare {
             scope,
@@ -2113,6 +2449,7 @@ fn run_topic(database: &Path, dimensions: usize, args: &TopicArgs) -> Result<()>
             open(false)?.topic_put(scope, input, *expected_generation)?
         }
         TopicCommand::Submit {
+            allow_model_review,
             scope,
             job_id,
             lease_token,
@@ -2123,7 +2460,13 @@ fn run_topic(database: &Path, dimensions: usize, args: &TopicArgs) -> Result<()>
                     anyhow::anyhow!("topic proposal must match the versioned JSON schema")
                 })?;
             input.validate()?;
-            open(false)?.topic_submit(scope, job_id, lease_token, input)?
+            open(false)?.topic_submit_for_review(
+                scope,
+                job_id,
+                lease_token,
+                input,
+                *allow_model_review,
+            )?
         }
         TopicCommand::Prepare {
             scope,
@@ -2372,36 +2715,19 @@ enum DistillBatchPayload {
     Object { memories: Vec<DistillBatchProposal> },
 }
 
-#[derive(Debug, Deserialize)]
-struct DistillBatchProposal {
-    canonical_key: String,
-    #[serde(default = "default_memory_kind")]
-    kind: String,
-    title: Option<String>,
-    content: String,
-    evidence_quote: String,
-    #[serde(default = "default_importance")]
-    importance: f64,
-    #[serde(default = "default_confidence")]
-    confidence: f64,
-    #[serde(default)]
-    pinned: bool,
-    #[serde(default)]
-    supersedes_document_id: Option<i64>,
-    #[serde(default)]
-    valid_until_ms: Option<i64>,
-}
-
-fn default_memory_kind() -> String {
-    "fact".to_string()
-}
-
-fn default_importance() -> f64 {
-    0.5
-}
-
-fn default_confidence() -> f64 {
-    1.0
+fn read_distill_proposals() -> Result<Vec<DistillBatchProposal>> {
+    let payload: DistillBatchPayload =
+        serde_json::from_str(&read_bounded_stdin("distillation batch")?)
+            .context("distillation batch must be valid JSON")?;
+    let proposals = match payload {
+        DistillBatchPayload::Array(proposals) => proposals,
+        DistillBatchPayload::Object { memories } => memories,
+    };
+    anyhow::ensure!(
+        proposals.len() <= 32,
+        "distillation batch may contain at most 32 proposals"
+    );
+    Ok(proposals)
 }
 
 fn read_explicit_content(content: Option<String>, file: Option<&Path>) -> Result<String> {
@@ -2417,6 +2743,11 @@ fn read_explicit_content(content: Option<String>, file: Option<&Path>) -> Result
         (None, None) => read_bounded_stdin("content"),
         (Some(_), Some(_)) => unreachable!("clap rejects conflicting content inputs"),
     }
+}
+
+fn read_weekly_decision() -> Result<serde_json::Value> {
+    serde_json::from_str(&read_bounded_stdin("weekly review")?)
+        .map_err(|_| anyhow::anyhow!("invalid weekly review payload"))
 }
 
 fn read_bounded_stdin(label: &str) -> Result<String> {

@@ -1,19 +1,31 @@
 # How Moon works
 
-Moon turns completed work into small, cited context packets for later agent
-turns. One Rust binary owns the full path. SQLite stores the evidence, memories,
-indexes, citations, and runtime state; FTS5 and statically linked `sqlite-vec`
-provide search. QMD and a separate vector service are not involved.
+An agent in the development build can search public facts and skills on demand
+and open a cited revision with `moon_read`. The
+[public vault guide](public-vault.md) describes when to look something up and
+how publication withdrawal affects a read. The candidate also supports explicit
+private saves and corrections, and records eligible L1 work atomically with its
+source so a restarted worker can finish it. Reviewed links and backlinks are
+available through `moon_links`. The nightly worker independently checks complex
+relationships against current original evidence.
+[Vault relationship review](vault-links.md)
+[Schema 22 writes and recovery](vault-writes.md)
+
+The workflows below describe the released 2.9.5 context engine. It turns
+eligible completed work into cited memories for later turns. SQLite stores the
+evidence, memories, indexes, citations and runtime state. FTS5 and statically
+linked `sqlite-vec` provide search. See the [master plan](master-plan.md) for
+the proposed agent-managed library.
 
 Moon 2.9.5 uses database schema 21. For installation, start with
 [getting started](getting-started.md); for an existing runtime, follow
 [updating](updating.md), including its `SKILL.md` refresh guidance.
 
-Normal chat learning is automatic. Captured sources and reviewed topics are
-separate, explicit workflows; enabling daily L2 does not start a source worker
-or topic compiler. All retained knowledge lives in SQLite. Documentation and
-generated Markdown exports are still files, but are not the writable knowledge
-store.
+With the Moon engine selected and learning enabled, eligible chat turns are
+recorded automatically. Captured sources and reviewed topics are separate,
+explicit workflows; enabling daily L2 does not start a source worker or topic
+compiler. All retained knowledge lives in SQLite. Documentation and generated
+Markdown exports are still files, but are not the writable knowledge store.
 
 The manual commands below are examples for an isolated runtime. Set it up once
 and keep the variable in the same shell:

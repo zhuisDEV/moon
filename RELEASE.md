@@ -5,10 +5,11 @@ This document describes the release process for Moon.
 ## Scope
 
 Use this process for tagged public releases. Moon **2.9.5** uses schema **21**
-and accepts signed updates from schemas **6–21**. Rehearse migration on a copy
-and retain the schema-20 backup for rollback to 2.9.0. User installation and
-upgrade instructions are in [Getting started](docs/getting-started.md) and
-[Updating](docs/updating.md).
+and accepts signed updates from schemas **6–21**. The **2.10.0** candidate uses
+schema **25**, supports schemas **6–25** and targets OpenClaw **2026.12.7** or
+later. Rehearse migration on a copy and retain the schema-20 backup for rollback
+to 2.9.0. User installation and upgrade instructions are in
+[Getting started](docs/getting-started.md) and [Updating](docs/updating.md).
 
 ## Pre-release Checklist
 
@@ -59,7 +60,7 @@ cargo run --locked --example moon-release -- bundle \
   --binary target/release/moon \
   --minimum-os-version 13.0 \
   --database-schema-min 6 \
-  --database-schema-max 21 \
+  --database-schema-max 25 \
   --legacy-skill-only \
   --output-dir /path/to/release-staging
 ```
@@ -91,10 +92,10 @@ before staging. Test both bridge and extended payloads. Advancing the stable
 release to an extended bundle later must explicitly document the pinned 2.7.0
 intermediate upgrade for older clients.
 
-Moon 2.5.1 requires OpenClaw 2026.9.2 for detached model sessions. The bundle
-operator defaults `--openclaw-min-version` to that floor; keep it aligned with
-the adapter package's `openclaw.compat.minGatewayVersion`. Do not lower the
-signed floor without verifying the required host capabilities.
+The 2.10.0 bundle operator defaults `--openclaw-min-version` to 2026.12.7, the
+stock Gateway used to qualify tool invocation and updater verification. Keep it
+aligned with the adapter package's `openclaw.compat.minGatewayVersion`. Do not
+lower the signed floor without verifying the required host capabilities.
 
 Run the command from the Moon checkout. It checks the binary's offline JSON
 identity and compares the adapter, skill and any bundled guides against the Git

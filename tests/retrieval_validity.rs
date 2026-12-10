@@ -454,6 +454,10 @@ fn schema_eleven_fixture(path: &Path) -> (String, Value, Value, Value) {
     let connection = Connection::open(path).unwrap();
     connection
         .execute_batch(concat!(
+            concat!(
+                include_str!("fixtures/pre_weekly_schema.sql"),
+                include_str!("fixtures/pre_relationship_schema.sql")
+            ),
             include_str!("fixtures/pre_speaker_schema.sql"),
             include_str!("fixtures/pre_audience_schema.sql")
         ))
@@ -497,7 +501,10 @@ fn schema_eleven_migration_preserves_source_topic_and_packet_then_reopens() {
     let path = temp.path().join("state/moon.sqlite");
     let (claim, claim_before, topic_before, packet_before) = schema_eleven_fixture(&path);
     let store = Store::open(&path, 64).unwrap();
-    assert_eq!(store.health().unwrap().schema_version, 21);
+    assert_eq!(
+        store.health().unwrap().schema_version,
+        moon::store::SCHEMA_VERSION
+    );
     assert!(store.health().unwrap().ok);
     assert_eq!(store.source_claim_get(SCOPE, &claim).unwrap(), claim_before);
     assert_eq!(store.topic_get(SCOPE, "retention").unwrap(), topic_before);

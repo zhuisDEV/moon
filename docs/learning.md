@@ -1,9 +1,19 @@
 # Session learning and reviewed source claims
 
-L1 extracts small, cited memories after a completed OpenClaw turn. L2 revisits
-unprocessed evidence in daily batches, compares it with related memories and
-their original evidence, and proposes confirmations, corrections, exact-content
-merges, or review items. L2 is disabled by default.
+In Moon 2.9.5, L1 extracts small, cited memories after an eligible completed
+OpenClaw turn. L2 revisits unprocessed evidence in daily batches, compares it
+with related memories and their original evidence, and proposes confirmations,
+corrections, exact-content merges, or review items. L2 is disabled by default.
+The [library design](master-plan.md#what-the-agents-do) extends these stages
+with automatic links, independent review of supported findings and weekly
+organisation. The development worker has a separate opt-in
+[weekly schedule, budget and review ledger](vault-weekly.md). The settings below
+apply to the released behaviour.
+
+The development build queues eligible L1 work in SQLite at intake. Provider
+failure leaves a recoverable job and the original user evidence. A separate
+vault-only worker can drain the queue with the built-in engine selected.
+[Schema 22 intake and recovery](vault-writes.md#recover-unfinished-learning)
 
 For first installation, use [getting started](getting-started.md). For an
 existing runtime, use [updating](updating.md), including the skill refresh step.
@@ -26,6 +36,10 @@ create durable jobs, and explicitly reviewed verbatim claims can later join
 recall. It is accessed through `source learning` and `source claims` and does
 not run on the L1/L2 scheduler. See the source workflow below and
 [source storage](source-storage.md) for its schema-10 contract.
+
+See the [development vault relationship workflow](vault-links.md) for background
+L1 linking, nightly L2 arbitration and independent review of enrolled source and
+topic proposals. The released engine workflow follows below.
 
 ## Configure the two stages independently
 

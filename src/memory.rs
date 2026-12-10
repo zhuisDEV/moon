@@ -16,6 +16,14 @@ const MAX_CONTEXT_CHARS: usize = 32_000;
 const MAX_CITATION_QUOTE_CHARS: usize = 500;
 const MAX_EVIDENCE_QUOTE_BYTES: usize = 8 * 1024;
 
+/// Processing authorised for the first accepted capture of a host turn.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum IntakeMode {
+    EvidenceOnly,
+    QueueL1,
+    ExplicitWrite,
+}
+
 impl Store {
     pub fn record_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceOutcome> {
         self.record_turn_evidence(input, None)
@@ -25,9 +33,24 @@ impl Store {
     /// attach a new author to an existing record or record two turns for one admission.
     pub fn record_turn_evidence(
         &mut self,
-        mut input: EvidenceInput,
+        input: EvidenceInput,
         admission: Option<&str>,
     ) -> Result<EvidenceOutcome> {
+        self.record_turn_intake(input, admission, IntakeMode::EvidenceOnly)
+    }
+
+    /// Queue only the first accepted capture; replaying a pre-upgrade turn
+    /// cannot tell us whether its original L1 extraction already ran.
+    pub fn record_turn_intake(
+        &mut self,
+        mut input: EvidenceInput,
+        admission: Option<&str>,
+        mode: IntakeMode,
+    ) -> Result<EvidenceOutcome> {
+        anyhow::ensure!(
+            mode == IntakeMode::EvidenceOnly || admission.is_some(),
+            "agent intake requires a verified admission"
+        );
         if let Some(key) = admission {
             let scope = self.admitted_memory_scope(key, &input.session_id)?;
             if input.scope != scope {
@@ -63,6 +86,16 @@ impl Store {
         let redactions = redacted_content.count
             + redacted_metadata.count
             + redacted_title.as_ref().map_or(0, |redacted| redacted.count);
+        if mode != IntakeMode::EvidenceOnly {
+            anyhow::ensure!(
+                redactions == 0
+                    && input
+                        .content
+                        .strip_prefix("User:\n")
+                        .is_some_and(|s| !s.trim().is_empty()),
+                "agent intake requires unredacted human wording"
+            );
+        }
         let sanitized_title = redacted_title.map(|redacted| redacted.value);
         let metadata_value: serde_json::Value = serde_json::from_str(&redacted_metadata.value)?;
         let from_openclaw = metadata_value["source"] == "openclaw";
@@ -152,6 +185,12 @@ impl Store {
                     input.session_id
                 );
             }
+            if mode == IntakeMode::ExplicitWrite {
+                anyhow::ensure!(transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM vault_explicit_intake i JOIN evidence_sessions e ON e.id=i.evidence_id WHERE e.document_id=?1)",
+                    [document_id],|r|r.get::<_,bool>(0)
+                )?, "the original capture did not authorise an explicit vault write");
+            }
             let outcome = EvidenceOutcome {
                 document_id,
                 session_id: input.session_id,
@@ -194,7 +233,20 @@ impl Store {
                 params![evidence_id, key],
             )?;
         }
-        crate::learning::match_new_retry_support(&transaction, evidence_id, &input.scope)?;
+        if mode == IntakeMode::ExplicitWrite {
+            transaction.execute(
+                "INSERT INTO vault_explicit_intake(evidence_id) VALUES(?1)",
+                [evidence_id],
+            )?;
+        } else {
+            if mode == IntakeMode::QueueL1 {
+                transaction.execute(
+                    "INSERT INTO l1_intake_jobs(evidence_id,available_at_ms) VALUES(?1,?2)",
+                    params![evidence_id, now_ms()],
+                )?;
+            }
+            crate::learning::match_new_retry_support(&transaction, evidence_id, &input.scope)?;
+        }
         transaction.commit()?;
 
         Ok(EvidenceOutcome {
@@ -958,9 +1010,38 @@ fn legacy_accepted_metadata(stored: &str, incoming: &str) -> bool {
         && stored == incoming
 }
 
+// A foreground correction checks the submitted revision and appends its audit
+// receipt in the same transaction. The learning routes cannot supply that proof.
+pub(crate) fn ensure_vault_head_unmanaged(tx: &Transaction<'_>, document_id: i64) -> Result<()> {
+    anyhow::ensure!(
+        !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vault_write_revisions WHERE document_id=?1)",
+            [document_id],
+            |row| row.get::<_, bool>(0),
+        )?,
+        "explicit vault records require an admitted correction"
+    );
+    Ok(())
+}
+
 pub(crate) fn distill_in_transaction(
     transaction: &Transaction<'_>,
+    input: DistillInput,
+) -> Result<DistillOutcome> {
+    distill_canonical(transaction, input, false)
+}
+
+pub(crate) fn distill_explicit_write(
+    transaction: &Transaction<'_>,
+    input: DistillInput,
+) -> Result<DistillOutcome> {
+    distill_canonical(transaction, input, true)
+}
+
+fn distill_canonical(
+    transaction: &Transaction<'_>,
     mut input: DistillInput,
+    explicit_write: bool,
 ) -> Result<DistillOutcome> {
     anyhow::ensure!(
         !transaction.query_row(
@@ -1039,6 +1120,11 @@ pub(crate) fn distill_in_transaction(
         )
         .optional()?;
 
+    if let Some((document_id, ..)) = &head
+        && !explicit_write
+    {
+        ensure_vault_head_unmanaged(transaction, *document_id)?;
+    }
     if let Some((_, _, scope, kind, _)) = &head
         && (scope != &input.scope || kind != &input.memory_kind)
     {
@@ -1063,7 +1149,7 @@ pub(crate) fn distill_in_transaction(
             params![input.scope, input.canonical_key, document_id, now_ms()],
         )?;
         input.canonical_key = key;
-        return distill_in_transaction(transaction, input);
+        return distill_canonical(transaction, input, explicit_write);
     }
 
     if let Some((document_id, existing_hash, _, _, _)) = head.as_ref()

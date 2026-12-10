@@ -51,6 +51,16 @@ max_input_chars = 64000
 # fallback_reasoning = "high"
 # fallback_enabled = false
 # prompt_file = "prompts/l2-synth.md"
+
+# Weekly organisation reuses the L2 model route on its own schedule.
+[learning.weekly]
+enabled = false
+weekday = "sunday"
+at = "04:00"
+timezone = "Australia/Sydney"
+batch_size = 8
+max_batches = 4
+max_model_calls = 8
 "#;
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,6 +139,7 @@ pub struct LearningConfig {
     pub observation_ttl_hours: u32,
     pub l1: L1Config,
     pub l2: L2Config,
+    pub weekly: WeeklyConfig,
 }
 
 impl Default for LearningConfig {
@@ -137,6 +148,7 @@ impl Default for LearningConfig {
             observation_ttl_hours: 24,
             l1: L1Config::default(),
             l2: L2Config::default(),
+            weekly: WeeklyConfig::default(),
         }
     }
 }
@@ -214,6 +226,32 @@ impl Default for L2Config {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WeeklyConfig {
+    pub enabled: bool,
+    pub weekday: String,
+    pub at: String,
+    pub timezone: String,
+    pub batch_size: u32,
+    pub max_batches: u32,
+    pub max_model_calls: u32,
+}
+
+impl Default for WeeklyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            weekday: "sunday".into(),
+            at: "04:00".into(),
+            timezone: "Australia/Sydney".into(),
+            batch_size: 8,
+            max_batches: 4,
+            max_model_calls: 8,
+        }
+    }
+}
+
 /// Load only `<home>/moon.toml`. An absent file preserves legacy routing through
 /// optional model settings; it never creates the home or opens the database.
 pub fn load(home: &Path) -> Result<ResolvedConfig> {
@@ -272,14 +310,13 @@ pub fn load(home: &Path) -> Result<ResolvedConfig> {
 /// schema. No provider request is made and no prompt content is returned.
 pub fn validate(home: &Path) -> Result<ResolvedConfig> {
     let config = load(home)?;
-    if config
-        .learning
-        .l2
-        .timezone
-        .parse::<chrono_tz::Tz>()
-        .is_err()
-    {
-        bail!("learning.l2.timezone is not a recognised IANA timezone");
+    for (field, name) in [
+        ("learning.l2.timezone", &config.learning.l2.timezone),
+        ("learning.weekly.timezone", &config.learning.weekly.timezone),
+    ] {
+        if name.parse::<chrono_tz::Tz>().is_err() {
+            bail!("{field} is not a recognised IANA timezone");
+        }
     }
     validate_prompt(
         "learning.l1.prompt_file",
@@ -400,8 +437,36 @@ impl LearningConfig {
             1_024,
             2_097_152,
         )?;
-        check_daily_at(&self.l2.daily_at)?;
-        check_timezone(&self.l2.timezone)
+        check_time("learning.l2.daily_at", &self.l2.daily_at)?;
+        check_timezone("learning.l2.timezone", &self.l2.timezone)?;
+        let weekly = &self.weekly;
+        anyhow::ensure!(
+            matches!(
+                weekly.weekday.as_str(),
+                "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday"
+            ),
+            "learning.weekly.weekday must be a lowercase weekday name"
+        );
+        check_time("learning.weekly.at", &weekly.at)?;
+        check_timezone("learning.weekly.timezone", &weekly.timezone)?;
+        check_bounds(
+            "learning.weekly.batch_size",
+            weekly.batch_size.into(),
+            1,
+            32,
+        )?;
+        check_bounds(
+            "learning.weekly.max_batches",
+            weekly.max_batches.into(),
+            1,
+            64,
+        )?;
+        check_bounds(
+            "learning.weekly.max_model_calls",
+            weekly.max_model_calls.into(),
+            1,
+            128,
+        )
     }
 }
 
@@ -480,7 +545,7 @@ fn resolve_prompt(field: &'static str, prompt: &mut Option<PathBuf>, base: &Path
     Ok(())
 }
 
-fn check_daily_at(value: &str) -> Result<()> {
+fn check_time(field: &str, value: &str) -> Result<()> {
     let bytes = value.as_bytes();
     if bytes.len() != 5
         || bytes[2] != b':'
@@ -490,12 +555,12 @@ fn check_daily_at(value: &str) -> Result<()> {
         || (bytes[0] - b'0') * 10 + bytes[1] - b'0' > 23
         || (bytes[3] - b'0') * 10 + bytes[4] - b'0' > 59
     {
-        bail!("learning.l2.daily_at must use 24-hour HH:MM format");
+        bail!("{field} must use 24-hour HH:MM format");
     }
     Ok(())
 }
 
-fn check_timezone(value: &str) -> Result<()> {
+fn check_timezone(field: &str, value: &str) -> Result<()> {
     // Keep show usable for inspecting a syntactically valid but unrecognised
     // zone; validate and the scheduler check the identifier against IANA data.
     let valid = !value.is_empty()
@@ -507,7 +572,7 @@ fn check_timezone(value: &str) -> Result<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"/_+-".contains(&byte));
     if !valid {
-        bail!("learning.l2.timezone must use IANA timezone syntax");
+        bail!("{field} must use IANA timezone syntax");
     }
     Ok(())
 }

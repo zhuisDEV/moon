@@ -2,17 +2,15 @@
 
 ## Status and purpose
 
-Status: ready to begin after the schema-7 metrics build is installed. The
-observation window has not started merely because this document or the collector
-exists.
+Use this protocol to evaluate context retrieval and memory revisions in the
+released engine. The Moon runtime owner records the dates and corpus for each
+observation window. Local query timings cover a different interval from message
+receipt through visible reply.
 
-Owner: the Moon runtime owner. Record the actual start and end timestamps in the
-review notes or exported metrics artifact for each evaluation window.
-
-Moon is operationally healthy and fast. The next improvement phase focuses on
-recall quality and durable-memory lifecycle behavior, using several days of real
-usage before changing retrieval policy. Do not tune the engine around one
-conversation or a small synthetic benchmark.
+The [master plan](master-plan.md) defines product direction. The library
+[implementation plan](implementation-plan.md) adds measurements for whether the
+answering agent chooses a lookup, how that affects delivery, and whether
+automatic curation improves the answer.
 
 ## Privacy boundary
 

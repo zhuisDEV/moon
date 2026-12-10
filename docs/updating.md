@@ -4,6 +4,65 @@ First installation? Start with [Getting started](getting-started.md). This guide
 is for an existing Moon runtime. For the data changes, see
 [Migration](migration.md).
 
+## Development vault updater
+
+The schema-25 development updater supports a profile using OpenClaw’s built-in
+context engine with its existing memory provider. It checks the Gateway’s
+applied selections before switching releases and verifies the adapter and its
+registered tools after restart. Vault mode requires zero Moon conversation
+hooks. An explicitly selected Moon engine retains its `memory=none` requirement.
+
+The signed 2.9.5 updater enforces its original engine selections. Keep the
+built-in engine selected on a vault profile. The checklist below applies to the
+released installation. For isolated development verification, see the
+[vault upgrade and restore rehearsal](vault-qualification.md#upgrade-and-restore).
+
+### First vault release from an installed 2.9.5 profile
+
+For a 2.9.5 installation that already uses the built-in engine, the release
+operator can use `moon-release vault-bridge` from a clean checkout of the signed
+candidate tag. The command needs a Rust toolchain. Use the profile environment
+and OpenClaw executable that manage the running Gateway. Keep the old release
+directory and its `bundle-manifest.json` intact. A source-only installation
+without that signed layout requires its own migration procedure.
+
+After a signed vault release is published, download the two release manifests,
+both signatures and the candidate archive for the installed platform. This
+example uses macOS Apple Silicon. Use new private directories and the tag
+matching the reviewed checkout.
+
+```sh
+vault_tag=v2.10.0
+vault_target=aarch64-apple-darwin
+vault_stage="$(mktemp -d)"
+mkdir -m 700 "$vault_stage/prior" "$vault_stage/candidate"
+gh release download v2.9.5 --repo zhuisDEV/moon --dir "$vault_stage/prior" \
+  --pattern 'release-manifest*'
+gh release download "$vault_tag" --repo zhuisDEV/moon --dir "$vault_stage/candidate" \
+  --pattern 'release-manifest*' --pattern "moon-${vault_tag#v}-$vault_target.tar.gz"
+cargo build --locked --release --example moon-release
+target/release/examples/moon-release vault-bridge --home "$HOME/.moon" \
+  --installed "$vault_stage/prior" --candidate "$vault_stage/candidate"
+```
+
+The default command verifies the embedded production signatures, source commit,
+signed installed files, profile, active slots, schema, signed target archive and
+normal update preflight. Set `--dimensions` if the installed vault uses a
+nondefault vector size. Review the plan and take the usual private backup.
+During an authorised maintenance window repeat the last command with `--apply`.
+Keep the same inputs for offline journal recovery. After an interruption the
+default reports pending recovery, and `--apply` recovers it under the normal
+rollback safeguards. When recovery reports `retry_required`, review the plan
+again before applying the upgrade.
+
+The transaction stops the Gateway and uses its signed 2.9.5 binary to capture
+and verify the matching database backup, then installs the signed vault and runs
+its migration and Gateway checks. The built-in engine uses a public exact-read
+canary. The optional Moon engine keeps its hybrid context canary. The bridge
+verifies the expected tools, zero Moon conversation hooks and the applied
+Gateway slots on the upgraded vault. A post-start failure uses the existing
+journal, candidate-write protection and rollback bundle.
+
 ## Upgrade checklist
 
 Moon **2.9.5** accepts **schemas 6–21** and migrates to **schema 21**. To roll

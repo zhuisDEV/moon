@@ -1,16 +1,32 @@
 # Moon OpenClaw adapter
 
-This adapter registers the `moon` context engine. The OpenClaw main model
-selected for each turn decides whether to recall saved facts, request original
-messages, flag an ambiguous reference or skip recall. Moon supplies the selected
-evidence within the current audience and packet budget, then records eligible
-completed turns for learning.
+The 2.10.0 candidate pairs with the schema-25 Moon binary and targets OpenClaw
+2026.12.7 or later. Select the built-in engine for the on-demand vault.
 
-This 2.9.5 adapter requires the matching schema-21 binary and 2.9.5 skill. See
-[audience rules and legacy review](../../docs/memory-privacy.md). For a first
-installation, use [getting started](../../docs/getting-started.md). For an
-existing installation, use [updating](../../docs/updating.md); do not copy this
-file over a running plugin or link a mutable development checkout into
+The development adapter offers `moon_search`, `moon_read`, `moon_links` and
+`moon_browse` as ordinary OpenClaw tools. They use the matching development
+binary for read-only access to explicit public facts and skills. Configure
+`moonPath` and `moonHome` on the plugin. The optional `moon_write` tool accepts
+an explicit save or correction in a personally authenticated chat. Under the
+built-in engine, setting `learningEnabled: true` explicitly also starts a worker
+to drain admitted L1 jobs, judge links and run enabled nightly or weekly review.
+A weekly review has its own opt-in schedule and model-call budget.
+[Weekly workflow](../../docs/vault-weekly.md) ·
+[Relationship workflow](../../docs/vault-links.md). Ordinary replies perform no
+automatic Moon recall. [Public vault](../../docs/public-vault.md) ·
+[Writes and recovery](../../docs/vault-writes.md)
+
+The adapter also registers the `moon` context engine. When the profile selects
+that engine, the OpenClaw main model decides whether to recall saved facts,
+request original messages, flag an ambiguous reference or skip recall. Moon
+supplies the selected evidence within the current audience and packet budget,
+then records eligible completed turns for learning.
+
+The released 2.9.5 engine requires the matching schema-21 binary and 2.9.5
+skill. See [audience rules and legacy review](../../docs/memory-privacy.md). For
+a first installation, use [getting started](../../docs/getting-started.md). For
+an existing installation, use [updating](../../docs/updating.md); do not copy
+this file over a running plugin or link a mutable development checkout into
 production.
 
 ## Installation and upgrade checks
@@ -114,8 +130,8 @@ The adapter enforces the following boundaries.
   asking for original messages can receive a notice about that source. If a
   reference is ambiguous, the replying model decides whether to clarify.
 - The optional `moon_source_learn` tool explicitly processes one queued eligible
-  source and submits verbatim proposals for separate operator review. It does
-  not approve claims or run from the scheduler.
+  source and submits verbatim proposals for separate review. It does not approve
+  claims or run from the scheduler.
 - Non-trivial context requests update a local, content-free metric row with
   injection state. Logs expose only its opaque request ID and numeric summary
   for optional human review.
@@ -149,10 +165,11 @@ prompt does not reuse the optional session-L1 prompt file. It reads at most 64
 KiB of body plus bounded provenance, disables model tools, and accepts only
 strict bounded JSON with exact verbatim quotes. It returns a review job ID and
 result hash without the captured text or lease token. Failures use fixed codes
-and release the current attempt when possible. Review through
-`source learning status` and explicit `source learning accept --yes` remains a
-separate operator action. No login, automatic source worker or source lifecycle
-action is added. See the [source workflow](../../docs/source-storage.md).
+and release the current attempt when possible. The operator can inspect
+`source learning status` and accept the exact hash. When the plugin explicitly
+enables learning and L2 is enabled, the tool enrols its new proposal for
+independent nightly model review. See the
+[source workflow](../../docs/source-storage.md).
 
 The optional `moon_topic_compile` tool uses the same owner authority, explicit
 home, current-invocation, cancellation and review boundaries for topic jobs.

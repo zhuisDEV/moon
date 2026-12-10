@@ -149,7 +149,7 @@ pub struct EmbedReport {
     pub remaining: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, serde::Deserialize, Serialize)]
 pub struct HealthReport {
     pub ok: bool,
     pub database_path: PathBuf,

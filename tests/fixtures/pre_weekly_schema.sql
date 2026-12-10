@@ -1,0 +1,28 @@
+-- Reconstruct schema 23 for upgrade/rollback tests.
+DROP TABLE weekly_topic_sizes;
+DROP TABLE weekly_category_sizes;
+DROP TRIGGER weekly_topic_reason_redaction;
+DROP TRIGGER weekly_category_forget_source;
+DROP TRIGGER weekly_category_forget_document;
+DROP TRIGGER weekly_purge_erased_record;
+DROP TRIGGER weekly_add_record;
+DROP TRIGGER weekly_changed_record;
+DROP TRIGGER weekly_new_citation;
+DROP TRIGGER weekly_new_support;
+DROP TRIGGER weekly_new_edge;
+DROP TRIGGER weekly_changed_edge;
+DROP TABLE weekly_attempts;
+DROP TABLE weekly_slots;
+DROP TABLE weekly_batch_sources;
+DROP TABLE weekly_batch_documents;
+DROP TABLE weekly_batches;
+DROP TABLE weekly_occurrences;
+DROP TABLE weekly_seen;
+DROP TABLE weekly_category_redirects;
+DROP TABLE weekly_category_origins;
+DROP TABLE weekly_category_members;
+DROP TABLE weekly_category_revisions;
+DROP TABLE weekly_categories;
+DROP TABLE weekly_topic_revisions;
+DELETE FROM schema_migrations WHERE version IN (24,25);
+PRAGMA user_version=23;

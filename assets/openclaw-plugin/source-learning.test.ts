@@ -142,7 +142,7 @@ Deno.test("source tool registers optionally with trusted V2 owner context", () =
     registerCompactionProvider() {},
     registerService() {},
   });
-  equals(registered.length, 2);
+  equals(registered.length, 7);
   equals(registered[0].options, {
     name: "moon_source_learn",
     optional: true,

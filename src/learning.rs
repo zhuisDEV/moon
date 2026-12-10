@@ -1,5 +1,8 @@
 //! Durable, bounded L2 reconciliation. The host runs the model; this module owns
 //! evidence selection, leases and atomic validation of the resulting changes.
+mod l1;
+pub use l1::DistillBatchProposal;
+
 use crate::chunking::sha256_hex;
 use crate::memory::{
     distill_in_transaction, fuzzy_context_score, insert_citation, load_evidence, reference_terms,
@@ -268,6 +271,7 @@ impl Store {
                     AND (?1 IS NULL OR support.completed_at_ms<=?1)
                 LEFT JOIN documents sd ON sd.id=support.document_id AND sd.active=1 AND sd.scope=d.scope
                 WHERE p.evidence_session_id IS NULL AND d.active=1
+                  AND NOT EXISTS(SELECT 1 FROM vault_explicit_intake i WHERE i.evidence_id=e.id)
                   AND NOT EXISTS(SELECT 1 FROM historic_speaker_scopes h WHERE h.scope=d.scope)
                   AND NOT EXISTS(SELECT 1 FROM privacy_legacy_documents l WHERE l.document_id=d.id)
                   AND (?1 IS NULL OR e.completed_at_ms<=?1) AND (?2 IS NULL OR e.completed_at_ms>=?2)
@@ -611,6 +615,13 @@ impl Store {
                     "DELETE FROM learning_evidence_retries WHERE evidence_session_id=?1",
                     [id],
                 )?;
+                // L2 may finish while a detached L1 worker is unavailable.
+                // Its completed reconciliation fences any outstanding L1 lease.
+                transaction.execute(
+                    "UPDATE l1_intake_jobs SET status='reconciled',lease_token=NULL
+                     WHERE evidence_id=?1 AND status IN ('pending','leased')",
+                    [id],
+                )?;
                 transaction.execute(
                     "INSERT INTO learning_processed_evidence(evidence_session_id,run_id,processed_at_ms)
                      VALUES(?1,?2,?3)", params![id,run_id,now_ms()],
@@ -694,7 +705,7 @@ impl Store {
             "status":row.get::<_,String>(3)?,"created_at_ms":row.get::<_,i64>(4)?,"completed_at_ms":row.get::<_,Option<i64>>(5)?,"lease_until_ms":row.get::<_,Option<i64>>(6)?,
             "deferred_evidence":row.get::<_,i64>(7)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let pending: i64 = self.connection.query_row("SELECT count(*) FROM evidence_sessions e JOIN documents d ON d.id=e.document_id LEFT JOIN learning_processed_evidence p ON p.evidence_session_id=e.id WHERE p.evidence_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM privacy_legacy_documents l WHERE l.document_id=e.document_id) AND NOT EXISTS(SELECT 1 FROM historic_speaker_scopes h WHERE h.scope=d.scope)", [], |row| row.get(0))?;
+        let pending: i64 = self.connection.query_row("SELECT count(*) FROM evidence_sessions e JOIN documents d ON d.id=e.document_id LEFT JOIN learning_processed_evidence p ON p.evidence_session_id=e.id WHERE p.evidence_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM vault_explicit_intake i WHERE i.evidence_id=e.id) AND NOT EXISTS(SELECT 1 FROM privacy_legacy_documents l WHERE l.document_id=e.document_id) AND NOT EXISTS(SELECT 1 FROM historic_speaker_scopes h WHERE h.scope=d.scope)", [], |row| row.get(0))?;
         let (retry_pending, parked): (i64, i64) = self.connection.query_row(
             "SELECT count(*) FILTER (WHERE attempts=1),count(*) FILTER (WHERE attempts=2)
              FROM learning_evidence_retries r JOIN evidence_sessions e ON e.id=r.evidence_session_id JOIN documents d ON d.id=e.document_id
@@ -709,8 +720,17 @@ impl Store {
         )?;
         let mut statement = self.connection.prepare("SELECT id,run_id,document_id,scope,canonical_key,created_at_ms,reason,evidence_ids_json FROM learning_reviews ORDER BY id DESC LIMIT 100")?;
         let reviews = statement.query_map([], |row| Ok(json!({"review_id":row.get::<_,i64>(0)?,"run_id":row.get::<_,String>(1)?,"document_id":row.get::<_,Option<i64>>(2)?,"scope":row.get::<_,String>(3)?,"canonical_key":row.get::<_,String>(4)?,"created_at_ms":row.get::<_,i64>(5)?,"reason":row.get::<_,String>(6)?,"evidence_session_ids":serde_json::from_str::<Value>(&row.get::<_,String>(7)?).unwrap_or(Value::Null)})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // Content-free operator counters. The public traversal has its own
+        // audience-filtered projection, including when returning an empty list.
+        let relationship_jobs = self.connection.query_row(
+            "SELECT count(*) FILTER(WHERE state='l1'), count(*) FILTER(WHERE state='l2'),
+                    count(*) FILTER(WHERE state='review'), (SELECT max(occurrence) FROM relationship_night_jobs)
+             FROM relationship_jobs",
+            [], |row| Ok(json!({"awaiting_l1":row.get::<_,i64>(0)?, "awaiting_l2":row.get::<_,i64>(1)?,
+               "awaiting_reviewer":row.get::<_,i64>(2)?, "last_occurrence":row.get::<_,Option<String>>(3)?})),
+        )?;
         Ok(
-            json!({"pending_evidence":pending,"retry_pending_evidence":retry_pending,"parked_evidence":parked,"processed_evidence":processed,"runs":runs,"reviews":reviews}),
+            json!({"relationship_jobs":relationship_jobs,"l1_jobs":self.l1_status()?,"pending_evidence":pending,"retry_pending_evidence":retry_pending,"parked_evidence":parked,"processed_evidence":processed,"runs":runs,"reviews":reviews}),
         )
     }
 }
@@ -776,10 +796,16 @@ pub(crate) fn index_migrated_deferrals(connection: &Connection) -> Result<()> {
 }
 
 fn match_arrivals_since(connection: &Connection, after: i64, scope: Option<&str>) -> Result<()> {
-    let mut statement = connection.prepare(
+    // The unscoped caller is the v14 migration, before explicit intake existed.
+    let exclude_explicit = if scope.is_some() {
+        "AND NOT EXISTS(SELECT 1 FROM vault_explicit_intake i WHERE i.evidence_id=e.id)"
+    } else {
+        ""
+    };
+    let mut statement = connection.prepare(&format!(
         "SELECT e.id,d.scope FROM evidence_sessions e JOIN documents d ON d.id=e.document_id
-         WHERE e.id>?1 AND d.active=1 AND (?2 IS NULL OR d.scope=?2) ORDER BY e.id",
-    )?;
+         WHERE e.id>?1 AND d.active=1 AND (?2 IS NULL OR d.scope=?2) {exclude_explicit} ORDER BY e.id"
+    ))?;
     let arrivals = statement.query_map(params![after, scope], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -910,6 +936,7 @@ fn related_memories(
                         WHERE c.memory_document_id=d.id AND (e.document_id IS NOT c.evidence_document_id
                             OR ed.scope IS NOT d.scope OR ed.source_kind IS NOT 'evidence'
                             OR EXISTS(SELECT 1 FROM privacy_legacy_documents l WHERE l.document_id=ed.id)))))
+           AND NOT EXISTS(SELECT 1 FROM vault_write_revisions v WHERE v.document_id=d.id)
            AND m.superseded_by IS NULL AND m.canonical_key IS NOT NULL AND length(d.body)<=32000
          ORDER BY cites_selected DESC,m.last_confirmed_at_ms DESC,m.document_id DESC LIMIT ?2",
     )?;
@@ -1149,6 +1176,7 @@ fn validate_action<'a>(
         if !snapshot.memory_ids.contains(target) {
             anyhow::bail!("learning target is not in the prepared memory snapshot");
         }
+        crate::memory::ensure_vault_head_unmanaged(transaction, *target)?;
         let current = transaction.query_row(
             "SELECT d.scope,m.memory_kind,m.canonical_key,d.body FROM memory_items m JOIN documents d ON d.id=m.document_id WHERE m.document_id=?1 AND d.active=1 AND m.superseded_by IS NULL",
             [target], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?)),

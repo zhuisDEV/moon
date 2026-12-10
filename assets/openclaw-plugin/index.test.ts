@@ -444,10 +444,33 @@ Deno.test("adapter records one completed turn and distills a validated durable m
               stderr: "",
             };
           }
-          if (argv.includes("distill-batch")) {
+          if (argv.includes("l1-prepare")) {
+            const ready = calls.filter((c) =>
+              c.argv.includes("l1-prepare")
+            ).length === 1;
             return {
               code: 0,
-              stdout: JSON.stringify({ distilled: 1, outcomes: [] }),
+              stderr: "",
+              stdout: JSON.stringify(
+                ready
+                  ? {
+                    status: "prepared",
+                    session_id: expectedEvidenceId,
+                    lease_token: "fixture-lease",
+                    scope: testScope,
+                    user_text: preview!.userText,
+                    verified_sender: TEST_READERS[0],
+                    completed_at_ms: 200,
+                    session_key: "agent:main:fixture",
+                  }
+                  : { status: "idle" },
+              ),
+            };
+          }
+          if (argv.includes("l1-apply")) {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ status: "committed", distilled: 1 }),
               stderr: "",
             };
           }
@@ -473,7 +496,7 @@ Deno.test("adapter records one completed turn and distills a validated durable m
           assertEquals(params.model, "qwen3.8-27b-uncensored-fp8");
           assertEquals(params.thinkLevel, "high");
           assertEquals(params.reasoningLevel, "off");
-          assertEquals(params.workspaceDir, "/tmp/task-workspace");
+          assert(params.workspaceDir !== "/tmp/task-workspace");
           assertEquals(params.timeoutMs, 120_000);
           assertEquals(params.sessionPersistence, "detached");
           assert(!("sessionFile" in params));
@@ -505,8 +528,15 @@ Deno.test("adapter records one completed turn and distills a validated durable m
   });
   assertEquals(committed, { status: "committed" });
   assert(!("afterTurn" in engine));
+  assertEquals(modelCalls, 0);
+  assertEquals(calls.length, 1);
+  assert(calls[0].argv.includes("--queue-l1"));
+  await __moonTest.createLearningScheduler(api, undefined, {
+    l1: true,
+    l2: false,
+  }).tick();
   assertEquals(modelCalls, 1);
-  assertEquals(calls.length, 5);
+  assertEquals(calls.length, 7);
   assert(calls[0].argv.includes("record"));
   assert(calls[0].argv.includes("--admission-key"));
   assert(!calls[0].argv.includes("--audience-json"));
@@ -517,15 +547,15 @@ Deno.test("adapter records one completed turn and distills a validated durable m
   );
   assert(!calls[0].argv.includes("I prefer concise answers."));
   assert(calls[1].argv.includes("config"));
-  assert(calls[3].argv.includes("distill-batch"));
-  assert(!calls[3].argv.includes("--proposal-json"));
-  assert(!calls[3].argv.includes("The user prefers concise answers."));
-  const proposal = JSON.parse(calls[3].input ?? "")[0];
+  assert(calls[4].argv.includes("l1-apply"));
+  assert(!calls[4].argv.includes("--proposal-json"));
+  assert(!calls[4].argv.includes("The user prefers concise answers."));
+  const proposal = JSON.parse(calls[4].input ?? "")[0];
   assertEquals(proposal.evidence_quote, "I prefer concise answers.");
-  assert(calls[4].argv.includes("record-runtime"));
-  assert(calls[4].argv.includes("--evidence-changed"));
-  assert(calls[4].argv.includes("--learning-eligible"));
-  assert(calls[4].argv.includes("--proposed-memories"));
+  assert(calls[5].argv.includes("record-runtime"));
+  assert(calls[5].argv.includes("--evidence-changed"));
+  assert(calls[5].argv.includes("--learning-eligible"));
+  assert(calls[5].argv.includes("--proposed-memories"));
 });
 
 Deno.test("L1 saves an entire turn or leaves its evidence for L2", async () => {
@@ -571,6 +601,7 @@ Deno.test("L1 saves an entire turn or leaves its evidence for L2", async () => {
   ) {
     let distilled = 0;
     let modelRuns = 0;
+    let prepared = false;
     let recorded = false;
     const api = createApi({ code: 0, stdout: "", stderr: "" }, [], {
       learningMaxMemories: 2,
@@ -600,9 +631,21 @@ Deno.test("L1 saves an entire turn or leaves its evidence for L2", async () => {
           }],
         };
       } else if (argv.includes("config")) value = learningConfig();
-      else if (argv.includes("distill-batch")) {
+      else if (argv.includes("l1-prepare")) {
+        value = prepared ? { status: "idle" } : {
+          status: "prepared",
+          session_id: id,
+          lease_token: "fixture-lease",
+          scope: testScope,
+          user_text: words,
+          completed_at_ms: 200,
+          verified_sender: TEST_READERS[0],
+          session_key: "agent:main:fixture",
+        };
+        prepared = true;
+      } else if (argv.includes("l1-apply")) {
         distilled = JSON.parse(options.input ?? "[]").length;
-        value = { distilled };
+        value = { status: "committed", distilled };
       } else if (argv.includes("record-runtime")) {
         value = { event_id: METRIC_REQUEST_ID };
       } else throw new Error("unexpected command");
@@ -612,6 +655,11 @@ Deno.test("L1 saves an entire turn or leaves its evidence for L2", async () => {
       await __moonTest.createMoonContextEngine(api).commitTurn(params),
       { status: "committed" },
     );
+    assertEquals(modelRuns, 0);
+    await __moonTest.createLearningScheduler(api, undefined, {
+      l1: true,
+      l2: false,
+    }).tick();
     assertEquals([recorded, modelRuns, distilled], [true, 1, test.stored]);
   }
 });
@@ -665,7 +713,6 @@ Deno.test("adapter commands pin every explicit home to its own database", () => 
       __moonTest.candidateArguments(settings),
       __moonTest.stdioWorkerArguments(settings),
       __moonTest.recordArguments(settings, turn, "a".repeat(64)),
-      __moonTest.distillBatchArguments(settings, turn.evidenceSessionId),
       __moonTest.metricInjectionArguments(settings, METRIC_REQUEST_ID, true),
       __moonTest.runtimeMetricArguments(settings, {
         event_kind: "learning",
@@ -836,7 +883,16 @@ Deno.test("plugin manifest is a strict context-engine manifest", async () => {
   assertEquals(manifest.contracts.tools, [
     "moon_source_learn",
     "moon_topic_compile",
+    "moon_search",
+    "moon_read",
+    "moon_links",
+    "moon_browse",
+    "moon_write",
   ]);
+  assertEquals(manifest.toolMetadata.moon_write, {
+    optional: true,
+    sideEffecting: true,
+  });
   assertEquals(manifest.toolMetadata.moon_source_learn.optional, true);
   assertEquals(manifest.toolMetadata.moon_topic_compile.optional, true);
   assertEquals(manifest.configSchema.additionalProperties, false);
@@ -854,6 +910,7 @@ Deno.test("plugin registers the context engine and local compaction provider", a
   const engineFactories: Array<() => unknown> = [];
   const compactionProviders: Record<string, unknown>[] = [];
   moonPlugin.register({
+    config: { plugins: { slots: { contextEngine: "moon" } } },
     registerService(value: Record<string, unknown>) {
       services.push(value);
     },
@@ -932,6 +989,7 @@ Deno.test("service shutdown interrupts L2 embedding and restart owns a fresh wor
   const services: Array<{ start(): void; stop(): Promise<void> }> = [];
   moonPlugin.register({
     ...api,
+    config: { ...api.config, plugins: { slots: { contextEngine: "moon" } } },
     registerService(service: typeof services[number]) {
       services.push(service);
     },
@@ -1078,6 +1136,7 @@ Deno.test("late L2 apply completion cannot create an embedding worker after serv
   const services: Array<{ start(): void; stop(): Promise<void> }> = [];
   moonPlugin.register({
     ...api,
+    config: { ...api.config, plugins: { slots: { contextEngine: "moon" } } },
     registerService(service: typeof services[number]) {
       services.push(service);
     },
@@ -3933,12 +3992,17 @@ Deno.test("the registered service polls across 03:00 Sydney and resumes the same
     } else if (argv.includes("apply")) {
       commits++;
       output = { status: "committed", action_count: 1, processed_evidence: 1 };
+    } else if (
+      argv.includes("link-prepare") || argv.includes("knowledge-prepare")
+    ) {
+      output = { status: "idle" };
     } else throw new Error("unexpected scheduler command");
     return { code: 0, stdout: JSON.stringify(output), stderr: "" };
   };
   const services: Array<{ start(): void; stop(): Promise<void> }> = [];
   moonPlugin.register({
     ...api,
+    config: { ...api.config, plugins: { slots: { contextEngine: "moon" } } },
     registerService(service: typeof services[number]) {
       services.push(service);
     },
@@ -4311,6 +4375,11 @@ Deno.test({
       }
       assertEquals(await engine.commitTurn(params), { status: "committed" });
       assertEquals(await engine.commitTurn(params), { status: "duplicate" });
+      assertEquals(l1Runs, index);
+      await __moonTest.createLearningScheduler(api, undefined, {
+        l1: true,
+        l2: false,
+      }).tick();
       assertEquals(l1Runs, index + 1);
     }
     const before = await cli(["health"]);

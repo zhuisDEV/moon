@@ -162,7 +162,7 @@ Deno.test("topic tool registration matches manifest contracts and fails closed f
       registrations.push({ factory, options });
     },
   });
-  equals(registrations.length, 2);
+  equals(registrations.length, 7);
   equals(
     __moonTest.createTopicCompileTool(api, {
       ...context,

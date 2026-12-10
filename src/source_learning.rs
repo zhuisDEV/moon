@@ -195,6 +195,17 @@ fn load_job(conn: &Connection, scope: &str, job_id: &str) -> Result<Job> {
     .context("source learning job not found")
 }
 
+pub(crate) fn review_header(conn: &Connection, scope: &str, id: &str) -> Result<Option<Value>> {
+    let job = load_job(conn, scope, id)?;
+    if job.status != "review" || !current_job(conn, &job)? {
+        return Ok(None);
+    }
+    let proposals = validated_saved_proposals(conn, scope, &job)?;
+    Ok(Some(
+        json!({"result_hash":job.result_hash,"generation":job.generation,"proposal":proposals}),
+    ))
+}
+
 fn current_job(conn: &Connection, job: &Job) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM source_lifecycle l JOIN source_revisions r ON r.source_id=l.source_id
@@ -342,6 +353,17 @@ impl Store {
         lease_token: &str,
         input: SourceProposalInput,
     ) -> Result<Value> {
+        self.source_learning_submit_for_review(scope, job_id, lease_token, input, false)
+    }
+
+    pub fn source_learning_submit_for_review(
+        &mut self,
+        scope: &str,
+        job_id: &str,
+        lease_token: &str,
+        input: SourceProposalInput,
+        model_review: bool,
+    ) -> Result<Value> {
         input.validate()?;
         validate_id(lease_token, "slt_")?;
         let tx = self
@@ -367,6 +389,9 @@ impl Store {
         }
         check_lease(&tx, &job, lease_token)?;
         tx.execute("UPDATE source_learning_jobs SET status='review',lease_until_ms=NULL,proposals_json=?2,result_hash=?3,updated_at_ms=?4 WHERE job_id=?1",params![job.id,raw,hash,now_ms()])?;
+        if model_review {
+            tx.execute("INSERT INTO knowledge_review_jobs(job_id,source_job,created_at_ms) VALUES(?1,?1,?2)",params![job_id,now_ms()])?;
+        }
         tx.commit()?;
         Ok(
             json!({"schema_version":1,"status":"review","job_id":job_id,"result_hash":hash,"proposals":proposals,"trust":"untrusted_source_data"}),
@@ -383,7 +408,18 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let job = load_job(&tx, scope, job_id)?;
+        let outcome = Self::source_learning_accept_in(&tx, scope, job_id, expected_result_hash)?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    pub(crate) fn source_learning_accept_in(
+        tx: &rusqlite::Transaction<'_>,
+        scope: &str,
+        job_id: &str,
+        expected_result_hash: &str,
+    ) -> Result<Value> {
+        let job = load_job(tx, scope, job_id)?;
         ensure!(
             job.result_hash.as_deref() == Some(expected_result_hash),
             "source review fingerprint conflict"
@@ -397,10 +433,10 @@ impl Store {
             return Ok(outcome);
         }
         ensure!(
-            job.status == "review" && current_job(&tx, &job)?,
+            job.status == "review" && current_job(tx, &job)?,
             "source review inputs are stale or unavailable"
         );
-        let proposals = validated_saved_proposals(&tx, scope, &job)?;
+        let proposals = validated_saved_proposals(tx, scope, &job)?;
         let mut claims = Vec::new();
         for proposal in proposals {
             let identity = claim_identity(
@@ -429,7 +465,7 @@ impl Store {
                     modified_at_ms: now_ms(),
                     metadata_json: "{}".into(),
                 })?;
-                let document = ingest_prepared(&tx, prepared)?;
+                let document = ingest_prepared(tx, prepared)?;
                 tx.execute("INSERT INTO source_claims(claim_id,document_id,scope,kind,content,content_hash,identity_hash,valid_until_ms,created_at_ms)
                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![claim_id,document.document_id,scope,proposal.kind,proposal.quote,sha256_hex(&proposal.quote),identity,proposal.valid_until_ms,now_ms()])?;
                 claim_id
@@ -438,10 +474,9 @@ impl Store {
                 params![claim_id,proposal.revision_id,proposal.start_byte as i64,proposal.end_byte as i64,proposal.start_line as i64,proposal.end_line as i64,now_ms()])?;
             claims.push(claim_id);
         }
-        refresh_claim_indexes(&tx)?;
+        refresh_claim_indexes(tx)?;
         let outcome = json!({"schema_version":1,"status":"complete","decision":"accepted","job_id":job_id,"claim_ids":claims});
         tx.execute("UPDATE source_learning_jobs SET status='complete',outcome_json=?2,updated_at_ms=?3 WHERE job_id=?1",params![job_id,outcome.to_string(),now_ms()])?;
-        tx.commit()?;
         Ok(outcome)
     }
 
@@ -800,6 +835,7 @@ impl Store {
             .as_array()
             .context("invalid source deletion plan")?;
         tx.execute("UPDATE source_lifecycle SET status='deleted',generation=generation+1,reason='deleted',updated_at_ms=?2 WHERE source_id=?1",params![source_id,now_ms()])?;
+        crate::weekly::purge_source(&tx, source_id)?;
         crate::topics::purge_source_topics(&tx, source_id)?;
         tx.execute("DELETE FROM source_claim_supports WHERE revision_id IN (SELECT revision_id FROM source_revisions WHERE source_id=?1)",[source_id])?;
         let mut removed = Vec::new();
@@ -1039,14 +1075,16 @@ fn delete_plan(conn: &Connection, scope: &str, key: &str) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let history_hash = sha256_hex(&serde_json::to_string(&events)?);
     let affected_topics = crate::topics::source_delete_impact(conn, source_id)?;
+    let affected_weekly = crate::weekly::source_delete_impact(conn, source_id)?;
     let fingerprint = sha256_hex(
         &json!([
-            "moon-source-delete-v1",
+            "moon-source-delete-v2",
             state,
             revisions,
             affected,
             jobs,
             affected_topics,
+            affected_weekly,
             history_hash
         ])
         .to_string(),
@@ -1054,7 +1092,7 @@ fn delete_plan(conn: &Connection, scope: &str, key: &str) -> Result<Value> {
     Ok(
         json!({"schema_version":1,"source_id":source_id,"scope":scope,"source_key":key,"status":state["status"],"generation":state["generation"],
         "plan_hash":fingerprint,"revision_count":revisions.len(),"revisions":revisions,"affected_claims":affected,"jobs":jobs,
-        "lifecycle_event_count":events.len(),"lifecycle_history_hash":history_hash,"affected_topics":affected_topics,
+        "lifecycle_event_count":events.len(),"lifecycle_history_hash":history_hash,"affected_topics":affected_topics,"affected_weekly":affected_weekly,
         "tombstone_retained":true,"secure_erasure":false,"backups_affected":false}),
     )
 }
