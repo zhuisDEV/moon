@@ -167,6 +167,8 @@ check_vault tools/vault-restore-probe.ts "$vault_release" "$vault_moon"
 ```
 
 These results qualify the isolated workflows against known answers. The
-[quality protocol](memory-improvement-plan.md) describes a separate field
-evaluation with human judgements on representative real requests. Real-world
-answer quality and live transport latency remain outside these measurements.
+[three-question pilot](vault-field-pilot.md) checks real-model lookup when its
+billing route is authorised. The [quality protocol](memory-improvement-plan.md)
+describes a separate field evaluation with human judgements on representative
+real requests. Real-world answer quality and live transport latency remain
+outside these measurements.

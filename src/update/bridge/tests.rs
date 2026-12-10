@@ -229,10 +229,6 @@ fn signed_vault_bridge_rehearsal() -> Result<()> {
             std::os::unix::fs::symlink(target, home.join(link))?;
         }
         let (gateway, config) = host(&root, &home, rollback)?;
-        let profile = fs::read(&config)?;
-        let skill = root.join("openclaw/skills/moon/SKILL.md");
-        let snapshot = inspect_openclaw_config_at(Some(&config))?;
-        let context = bridge_context(&home, 384, snapshot, skill, &prior, &next)?;
         let old = home.join("bin/moon");
         run_bounded(
             &old,
@@ -249,10 +245,19 @@ fn signed_vault_bridge_rehearsal() -> Result<()> {
             64 * 1024,
         )?;
         let db = home.join("state/moon.sqlite");
-        let before = prior_health(&context, &db)?;
-        assert_eq!(before.active_memories, 1);
+        // First boot applies OpenClaw's own profile migrations. Start the update
+        // from that installed, verified 2.9.5 configuration.
         gateway.start()?;
         gateway.wait_ready(Duration::from_secs(50))?;
+        let snapshot = inspect_openclaw_config_at(Some(&config))?;
+        gateway.validate(PRIOR, &snapshot)?;
+        assert_eq!(snapshot.context_engine_slot.as_deref(), Some("legacy"));
+        assert_eq!(snapshot.memory_slot.as_deref(), Some("memory-core"));
+        let profile = fs::read(&config)?;
+        let skill = root.join("openclaw/skills/moon/SKILL.md");
+        let context = bridge_context(&home, 384, snapshot, skill, &prior, &next)?;
+        let before = prior_health(&context, &db)?;
+        assert_eq!(before.active_memories, 1);
         let plan = execute(&context, &next, &archive, &gateway, false)?;
         assert_eq!(plan["plan"]["database_schema_before"], PRIOR_SCHEMA);
         assert!(!home.join("update").exists());
@@ -281,7 +286,10 @@ fn signed_vault_bridge_rehearsal() -> Result<()> {
         let schema: i64 =
             learning_connection(&db)?.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         assert_eq!(schema, expected);
-        assert_eq!(fs::read(&config)?, profile);
+        assert!(
+            fs::read(&config)? == profile,
+            "the installed profile bytes changed"
+        );
         gateway.verify_slots(&context.openclaw)?;
         eprintln!(
             "bridge rollback={rollback}: schema={schema}, original record present, profile bytes identical, legacy + memory-core, active release verified"
