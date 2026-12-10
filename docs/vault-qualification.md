@@ -129,10 +129,37 @@ configuration remained byte-identical. A separate stock Gateway inspection
 confirmed that the vault adapter was active with its seven tools and zero Moon
 conversation hooks. [Development updater](updating.md#development-vault-updater)
 
+The packaged 2.10.0 candidate at `f787b14` also passed a stock Gateway rehearsal
+from the production-signed 2.9.5 package. Only the test process trusted the
+candidate’s temporary signing key. The successful upgrade opened schema 25. An
+injected post-restart failure restored the original 2.9.5 adapter and schema 21.
+Both runs retained the original record, the byte-identical booted profile and
+the applied `legacy` and `memory-core` slots.
+
+To rehearse the first vault upgrade with the packaged candidate, use a clean
+checkout at its exact commit. Set `MOON_BRIDGE_PRIOR` to the directory
+containing the official 2.9.5 manifest, signature and platform archive. Set
+`MOON_BRIDGE_CANDIDATE` to the output directory of the
+[release bundle command](../RELEASE.md#signed-bundle-inputs), including
+`release-asset.json`. Point `MOON_BRIDGE_NODE` and `MOON_BRIDGE_OPENCLAW` to the
+absolute Node and stock OpenClaw launcher paths. Run:
+
+```sh
+cargo test --locked --offline --lib signed_vault_bridge_rehearsal -- --ignored --nocapture
+```
+
+The test process authenticates the published prior release and signs the local
+candidate manifest with an ephemeral key confined to the test binary. It starts
+its own loopback Gateways in fresh directories and exercises the normal upgrade
+transaction on separate success and rollback runs. The operator command accepts
+production signatures only and defaults to a dry run.
+[First upgrade procedure](updating.md#first-vault-release-from-an-installed-295-profile)
+
 ## Regression suite
 
-The Rust suite passed all 460 tests, including 14 scoped-audit tests. The
-OpenClaw adapter passed 211 tests and the qualification tools passed 33. Clippy,
+The candidate passed all 461 default Rust tests, including 14 scoped-audit
+tests. The artifact-dependent signed rehearsal above ran separately. The
+OpenClaw adapter passed 211 tests and the qualification tools passed 35. Clippy,
 formatting and Deno lint passed. The latency and bilingual tables above use the
 final development binary.
 
