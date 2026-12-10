@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.10.0 — unreleased vault candidate
+
+- Agents can search and open publications, make authenticated saves and
+  corrections, follow reviewed links and browse reviewed categories with
+  OpenClaw's built-in context engine. Nightly and weekly review have separate
+  schedules. The Moon context engine remains selectable.
+- The local operator can export a single scope to an owner-only archive and
+  verify it offline. Schema 25 retains the association between new weekly
+  approvals and the revisions they changed. [Audit guide](docs/vault-audit.md)
+- Signed updater checks support the built-in context engine and preserve its
+  selected memory provider across upgrade and rollback.
+
 ## 2.9.5 - 2026-12-07
 
 - Pass each selected model's supported reasoning efforts to native Codex.

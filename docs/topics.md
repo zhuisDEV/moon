@@ -12,6 +12,11 @@ Moon 2.9.5 uses schema 21. Topic storage was introduced by schema 11. Start with
 installed command does not expose `moon topic`. Updating does not enable
 automatic source or topic processing.
 
+In the development vault an owner can enrol a new proposal for independent
+nightly review. The worker checks the exact proposal and its original evidence
+before acceptance. The operator workflow below remains available.
+[Nightly review](vault-links.md)
+
 ## Define a topic
 
 First capture and explicitly review the source claims using the
@@ -215,6 +220,11 @@ historical/current copied prose and index documents in the preview and plan
 fingerprint. Application purges those copies in the same transaction while
 retaining non-content tombstones and identifiers. Deletion still cannot erase
 backups, filesystem snapshots or material already provided to a host model.
+
+In the schema 24 development vault, scheduled weekly review can refine the
+interpretations in a current topic. It retains the factual blocks, original
+citations and unresolved questions. The topic history records the revision and
+weekly reason. [Weekly review](vault-weekly.md)
 
 Scope remains a logical filter, not an ACL against the local database owner.
 Topics add no provider login or encryption at rest. Prose from all source and

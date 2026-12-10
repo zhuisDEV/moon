@@ -1,11 +1,37 @@
 # Getting started with Moon
 
-Moon is OpenClaw's persistent memory store. Your chat model and login stay in
-OpenClaw. Already have Moon? Use the
-[upgrade checklist](updating.md#upgrade-checklist); do not run a fresh
-installation over an existing runtime.
+Moon 2.10.0 is a vault release candidate for OpenClaw 2026.12.7 or later. It
+runs with the built-in context engine and the profile’s existing memory
+provider. For the currently released 2.9.5 engine, see the
+[first installation](#first-installation-from-source) below. Existing
+installations use the [version-specific upgrade guide](updating.md).
 
-## Before you install
+## Try the 2.10.0 vault candidate
+
+From the reviewed candidate checkout, build the binary and initialise a new
+temporary vault. The export below starts with an empty public collection.
+
+```sh
+cargo build --locked --release
+vault_moon="$PWD/target/release/moon"
+vault_home="$(mktemp -d)"
+"$vault_moon" --home "$vault_home" --json init
+"$vault_moon" --home "$vault_home" --json health
+"$vault_moon" --home "$vault_home" --json vault audit-export \
+  --scope public --output "$vault_home/public-audit.tar.gz"
+"$vault_moon" --home "$vault_home" --json vault audit-verify \
+  --scope public --bundle "$vault_home/public-audit.tar.gz"
+```
+
+A new schema-25 vault returns a verified empty public audit. To exercise an
+actual OpenClaw conversation, use the
+[stock Gateway rehearsal](public-vault.md#reproduce-on-the-stock-gateway). It
+starts a temporary Gateway with `legacy` selected, publishes a synthetic
+original, then checks that the agent can search, open and cite it. The
+[write rehearsal](vault-writes.md#isolated-verification) covers authenticated
+saves and corrections.
+
+## Before installing the released 2.9.5 engine
 
 You need OpenClaw **2026.9.2 or newer**, with a working model route and login.
 The source installation below also needs Git, Rust stable and Cargo. Signed
@@ -79,9 +105,14 @@ prompt against a newer database.
 
 ## Connect OpenClaw
 
+This step opts a profile into the released context engine. For vault
+development, use the [public vault rehearsal](public-vault.md) on an isolated
+profile with OpenClaw's built-in engine.
+
 Back up the configuration file reported by `openclaw config file` to a dated
-file with mode `0600`. These settings make Moon the context/memory owner and
-grant its recall hook conversation access. Apply only to the intended profile:
+file with mode `0600`. The settings below select Moon as the 2.9.5 context
+engine, disable OpenClaw's native memory search and grant Moon's recall hook
+conversation access. Use them only on a profile intended to run that engine.
 
 ```bash
 openclaw plugins install --link "$HOME/.moon/openclaw-plugin"

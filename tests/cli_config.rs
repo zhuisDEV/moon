@@ -58,6 +58,13 @@ fn absent_config_preserves_legacy_defaults_and_does_not_create_a_home() {
     assert_eq!(shown["learning"]["l2"]["max_batches_per_day"], 8);
     assert_eq!(shown["learning"]["l2"]["max_actions"], 16);
     assert_eq!(shown["learning"]["l2"]["max_input_chars"], 64_000);
+    assert_eq!(
+        shown["learning"]["weekly"],
+        serde_json::json!({
+            "enabled":false, "weekday":"sunday", "at":"04:00", "timezone":"Australia/Sydney",
+            "batch_size":8, "max_batches":4, "max_model_calls":8
+        })
+    );
     assert_eq!(output(&home, "validate"), shown);
     assert!(!home.exists());
 }
@@ -320,6 +327,27 @@ fn invalid_reasoning_models_and_bounds_are_rejected_without_echoing_values() {
         (
             "[learning.l2]\nmax_input_chars = 1023",
             "learning.l2.max_input_chars",
+        ),
+        (
+            "[learning.weekly]\nweekday = 'never-print-this-secret'",
+            "learning.weekly.weekday",
+        ),
+        ("[learning.weekly]\nat = '25:00'", "learning.weekly.at"),
+        (
+            "[learning.weekly]\ntimezone = 'Mars/Olympus'",
+            "learning.weekly.timezone",
+        ),
+        (
+            "[learning.weekly]\nbatch_size = 33",
+            "learning.weekly.batch_size",
+        ),
+        (
+            "[learning.weekly]\nmax_batches = 65",
+            "learning.weekly.max_batches",
+        ),
+        (
+            "[learning.weekly]\nmax_model_calls = 129",
+            "learning.weekly.max_model_calls",
         ),
         ("[learning.l1]\nprompt_file = ''", "learning.l1.prompt_file"),
         (

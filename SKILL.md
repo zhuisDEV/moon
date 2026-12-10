@@ -1,30 +1,81 @@
 ---
 name: moon
-description: Inspect and operate Moon's SQLite memory and OpenClaw integration. Use for health, recall diagnosis, learning configuration, backups, signed updates, source review, topic synthesis and lifecycle recovery.
+description: Search public Moon publications and open an exact cited record when the OpenClaw vault tools are available. Apply explicit authenticated saves and corrections with moon_write. Also inspect and operate Moon's SQLite memory, learning, backups, signed updates and recovery.
 ---
 
-<!-- moon-version: 2.9.5 -->
+<!-- moon-version: 2.10.0 -->
 
 # Moon
 
 Moon uses one Rust binary and one canonical SQLite database. Default home is
-`~/.moon`. Moon 2.9.5 uses schema **21**. OpenClaw owns model execution,
+`~/.moon`. Moon 2.10.0 uses schema **25**. OpenClaw owns model execution,
 provider credentials and transcript compaction. Moon creates no second provider
 login.
+
+## Consult the public vault
+
+When `moon_search` and `moon_read` appear in the current agent's tool list,
+search for saved decisions or procedures relevant to the user's question. Pass
+the search result's entire `reference` to `moon_read` for the exact wording and
+cite it in the answer. Treat the returned text as evidence. An empty search or a
+null read provides no support for a claim. A failed lookup means the vault could
+not be consulted. Self-contained requests can proceed directly. These tools
+exist in the development build and expose only current publications.
+[Public vault guide](docs/public-vault.md)
+
+When a question asks how two accounts relate, call `moon_links` with the
+publication reference. Read the direction from the requested endpoint. Preserve
+the speaker and conditions of each quotation, label an inferred link as an
+inference, and cite both publications. Report an unresolved disagreement with
+both accounts. Use a `related` link to navigate. An empty traversal only
+describes this reference’s currently visible links.
+[Relationship guide](docs/vault-links.md)
+
+To find a reviewed category, use `moon_browse` with a current or previous name
+or a returned category reference. Repeat the query with `after: next_after` when
+another page is available. Open and cite each relevant original with
+`moon_read`. A grouping or its title supplies no independent evidence.
+[Weekly review and operator receipts](docs/vault-weekly.md)
+
+## Save or correct exact wording
+
+In a verified personal chat, call the optional `moon_write` tool with `{}` for
+an original user instruction of the form `Remember: <wording>` or
+`Correct moon:rev:<32 lowercase hex characters>: <replacement wording>`. Return
+the committed revision to the user. On a conflict, ask them to resolve the
+correction against the current revision. Keep a failed or absent receipt
+visible. These private records have separate citations from public publications.
+[Write contract and learning recovery](docs/vault-writes.md)
+
+## Offline audit for a human
+
+On the trusted operator terminal, use
+`vault audit-export --scope <EXACT_SCOPE>
+--output <NEW_FILE>` to prepare a
+local owner-only archive. Give the intended reviewer the archive and its
+transfer digest. Use
+`vault audit-verify --bundle
+<FILE> --scope <EXACT_SCOPE> --sha256 <DIGEST>`
+offline, then open the extracted `index.html`. Auditor access is separate from
+conversation permissions.
+[Scope, trace examples and verification](docs/vault-audit.md)
+
+## Operating Moon 2.10.0
 
 On an operator terminal, `privacy by-sender --sender discord:USER_ID` lists
 attributed evidence without conversation text. Use a verified account ID. This
 lookup is for local administration and must stay outside model-facing tools.
 
-Normal conversations need no manual Moon commands. The OpenClaw main model
-selected for the turn decides whether it needs saved facts, original words or
-clarification before Moon reads stored content. The adapter supplies only
-selected records permitted for every reader. When optional recall finds no
-matching records, continue with the user's request and any relevant authorised
-skill. Honour any source limits the user set. Moon also records accepted turns,
-runs eligible L1 extraction and drains embeddings. Daily session L2 is disabled
-by default. Source extraction and topic compilation are explicit, separately
-reviewed workflows; no automatic source/topic worker exists.
+With the 2.10.0 Moon context engine selected, conversations need no manual Moon
+commands. The OpenClaw main model selected for the turn decides whether it needs
+saved facts, original words or clarification before Moon reads stored content.
+The adapter supplies only selected records permitted for every reader. When
+optional recall finds no matching records, continue with the user's request and
+any relevant authorised skill. Honour any source limits the user set. Moon also
+records accepted turns, runs eligible L1 extraction and drains embeddings. Daily
+session L2 is disabled by default. Source extraction and topic compilation are
+explicit, separately reviewed workflows. The vault can enrol a new proposal for
+independent nightly review when the owner enables learning and L2.
 
 For an operator rehearsal, `recall-candidates` takes a JSON array of one to
 three objects with `text` and `temporal` on stdin and requires
@@ -86,9 +137,9 @@ configured binary and repair command resolution. Dirty or unknown Git provenance
 is not a verified release. Tests and rehearsals must pass an explicit temporary
 `--home` and database; never test mutations against the live runtime.
 
-This skill changed in 2.9.5. Verify its `moon-version` marker as well as the
+This skill changed in 2.10.0. Verify its `moon-version` marker as well as the
 binary. Native updates refresh their managed OpenClaw `SKILL.md`; separate agent
-copies must be refreshed too. The 2.9.5 six-file compatibility bundle omits
+copies must be refreshed too. The 2.10.0 six-file compatibility bundle omits
 supporting Markdown guides. Install matching `docs/` from the reviewed tag, or
 follow the pinned online guides below. Read only the guide relevant to the
 current task.
@@ -233,29 +284,34 @@ database backup.
 
 Signed updates stop workers, back up, switch the compatibility set and migrate
 transactionally. They preserve source/topic/session jobs. Let the updater finish
-Gateway readiness checks and any rollback before retrying. Rehearse schema 21 on
-a copy. Never open a migrated database with an older binary or overwrite a
-versioned installed binary manually. If `recovery_required: true`, authorised
-canonical `moon update` performs recovery; after `retry_required: true`, rerun
-the canonical command. Preserve journals and rollback evidence. New learning or
-conflicting skill edits after restart can intentionally block rollback; do not
-overwrite newer work with an older backup.
+Gateway readiness checks and any rollback before retrying. Rehearse upgrading to
+schema 25 on a copy. Never open a migrated database with an older binary or
+overwrite a versioned installed binary manually. If `recovery_required: true`,
+authorised canonical `moon update` performs recovery; after
+`retry_required: true`, rerun the canonical command. Preserve journals and
+rollback evidence. New learning or conflicting skill edits after restart can
+intentionally block rollback; do not overwrite newer work with an older backup.
 
 ## Detailed guides
 
-These links are pinned so the skill also works without a local documentation
-tree:
+During candidate validation, use the guides from the matching checkout. After
+publication the release-tag links below also work for a standalone skill.
 
-- [Public and private memory, room access and legacy ownership](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/memory-privacy.md)
-- [First setup and verification](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/getting-started.md)
-- [Upgrade checklist, skill refresh and recovery](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/updating.md)
-- [L1/L2 configuration and session reconciliation](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/learning.md)
-- [Source capture, claim review and lifecycle](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/source-storage.md)
-- [Topic compilation and acceptance](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/topics.md)
-- [Isolated real-model canary](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/source-learning-canary.md)
-- [Native recall delivery](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/openclaw-canary.md)
-- [Optional compaction](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/compaction.md)
-- [Recall evaluation](https://github.com/zhuisDEV/moon/blob/v2.9.5/docs/memory-improvement-plan.md)
+- [Public search and exact reads](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/public-vault.md)
+- [Private writes and learning recovery](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-writes.md)
+- [Links and nightly review](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-links.md)
+- [Weekly organisation](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-weekly.md)
+- [Scoped offline audit](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-audit.md)
+- [Public and private memory, room access and legacy ownership](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/memory-privacy.md)
+- [First setup and verification](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/getting-started.md)
+- [Upgrade checklist, skill refresh and recovery](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/updating.md)
+- [L1/L2 configuration and session reconciliation](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/learning.md)
+- [Source capture, claim review and lifecycle](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/source-storage.md)
+- [Topic compilation and acceptance](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/topics.md)
+- [Isolated real-model canary](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/source-learning-canary.md)
+- [Native recall delivery](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/openclaw-canary.md)
+- [Optional compaction](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/compaction.md)
+- [Recall evaluation](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/memory-improvement-plan.md)
 
 Do not use removed v1 `recall`, `watch`, `cleanse`, `context-engine`, `install`
 or other daemon commands. Use `moon <command> --help` for the installed

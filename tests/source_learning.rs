@@ -1115,7 +1115,10 @@ fn schema_nine_upgrade_queues_only_current_eligible_heads_and_preserves_old_cita
     drop(upgraded);
     let reopened = Store::open(&old_database, 64).unwrap();
     assert_eq!(count(&old_database, "source_learning_jobs"), 1);
-    assert_eq!(reopened.health().unwrap().schema_version, 21);
+    assert_eq!(
+        reopened.health().unwrap().schema_version,
+        moon::store::SCHEMA_VERSION
+    );
 }
 
 #[test]
@@ -1582,7 +1585,10 @@ fn failed_schema_ten_migration_rolls_back_backfill_and_preserves_schema_nine_sou
         .unwrap();
     drop(connection);
     let recovered = Store::open(&database, 64).unwrap();
-    assert_eq!(recovered.health().unwrap().schema_version, 21);
+    assert_eq!(
+        recovered.health().unwrap().schema_version,
+        moon::store::SCHEMA_VERSION
+    );
     assert_eq!(count(&database, "source_lifecycle"), 1);
     assert_eq!(count(&database, "source_lifecycle_events"), 1);
     assert_eq!(count(&database, "source_learning_jobs"), 1);
@@ -1605,4 +1611,121 @@ fn failed_schema_ten_migration_rolls_back_backfill_and_preserves_schema_nine_sou
         citation
     );
     assert!(recovered.health().unwrap().ok);
+}
+
+#[test]
+fn independent_review_binds_newly_enrolled_proposals_to_originals_and_lifecycle() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open(&temp);
+    let original = format!("Rowan attributes this to a colleague: {QUOTE}");
+    capture(&mut store, "independent", &original, true);
+    capture(&mut store, "manual", QUOTE, true);
+    let manual = store.source_learning_prepare(&request("manual")).unwrap();
+    submit(&mut store, &manual, QUOTE);
+    let prepared = store
+        .source_learning_prepare(&request("independent"))
+        .unwrap();
+    store
+        .source_learning_submit_for_review(
+            SCOPE,
+            text(&prepared, "job_id"),
+            text(&prepared, "lease_token"),
+            proposal(QUOTE),
+            true,
+        )
+        .unwrap();
+    let night = || chrono::Utc::now().timestamp_millis();
+    let check = store
+        .knowledge_review_prepare("2026-10-04", night(), 60000)
+        .unwrap();
+    assert_eq!(check["evidence"]["originals"][0]["text"], original);
+    assert_eq!(check["evidence"]["review"]["proposal"][0]["quote"], QUOTE);
+    assert!(
+        store
+            .knowledge_review_decide(text(&check, "lease_token"), &"e".repeat(64), "accept")
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .knowledge_review_prepare("2026-10-04", night(), 60000)
+            .unwrap()["status"],
+        "idle"
+    );
+    drop(store);
+    let mut store = open(&temp);
+    let state = store.source_state(SCOPE, "independent").unwrap();
+    store
+        .source_set_withdrawn(
+            SCOPE,
+            "independent",
+            text(&state, "revision_id"),
+            state["generation"].as_i64().unwrap(),
+            true,
+            "fixture withdrawal",
+        )
+        .unwrap();
+    assert!(
+        store
+            .knowledge_review_decide(
+                text(&check, "lease_token"),
+                text(&check, "packet_hash"),
+                "accept"
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn a_held_proposal_stays_for_operator_review_and_generated_sources_cannot_auto_qualify() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open(&temp);
+    let date = "2026-04-05";
+    for (key, kind) in [
+        ("quoted", moon::sources::SourceKind::ExternalDocument),
+        ("repeated", moon::sources::SourceKind::GeneratedAnalysis),
+    ] {
+        let mut source = source_input(key, QUOTE);
+        source.kind = kind;
+        store.source_import(SCOPE, source, None, true).unwrap();
+        let job = store.source_learning_prepare(&request(key)).unwrap();
+        store
+            .source_learning_submit_for_review(
+                SCOPE,
+                text(&job, "job_id"),
+                text(&job, "lease_token"),
+                proposal(QUOTE),
+                true,
+            )
+            .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let prepared = store.knowledge_review_prepare(date, now, 60000).unwrap();
+        if matches!(kind, moon::sources::SourceKind::ExternalDocument) {
+            let token = text(&prepared, "lease_token");
+            let hash = text(&prepared, "packet_hash");
+            assert_eq!(
+                store.knowledge_review_decide(token, hash, "hold").unwrap()["status"],
+                "held"
+            );
+            assert!(
+                store
+                    .knowledge_review_decide(token, hash, "accept")
+                    .is_err()
+            );
+        } else {
+            assert_eq!(prepared["status"], "ineligible");
+            assert!(prepared.get("evidence").is_none());
+        }
+        assert_eq!(
+            store
+                .source_learning_status(SCOPE, Some(text(&job, "job_id")), 20)
+                .unwrap()["jobs"][0]["status"],
+            "review"
+        );
+    }
+    assert_eq!(
+        store
+            .knowledge_review_prepare("2026-04-06", chrono::Utc::now().timestamp_millis(), 60000)
+            .unwrap()["status"],
+        "idle"
+    );
 }

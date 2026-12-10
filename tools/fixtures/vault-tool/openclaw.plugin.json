@@ -1,0 +1,14 @@
+{
+  "id": "moon-vault-probe",
+  "name": "Moon vault contract probe",
+  "contracts": { "tools": ["moon_vault_probe"] },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "moonPath": { "type": "string" },
+      "moonHome": { "type": "string" }
+    },
+    "required": ["moonPath", "moonHome"],
+    "additionalProperties": false
+  }
+}

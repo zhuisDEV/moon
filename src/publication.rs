@@ -11,6 +11,8 @@ use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 
+pub(crate) const MAX_PUBLICATION_BYTES: usize = 8192;
+
 pub(crate) fn validate_admission_key(key: &str) -> Result<()> {
     ensure!(
         key.len() == 64
@@ -220,8 +222,8 @@ impl Store {
             "public memory kind must be fact or skill"
         );
         ensure!(
-            !text.trim().is_empty() && text.len() <= 8192,
-            "public wording must be 1–8192 bytes"
+            !text.trim().is_empty() && text.len() <= MAX_PUBLICATION_BYTES,
+            "public wording must be 1–{MAX_PUBLICATION_BYTES} bytes"
         );
         ensure!(
             redact_text(text).count == 0,

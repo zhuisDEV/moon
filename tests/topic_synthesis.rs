@@ -38,8 +38,18 @@ fn source_input(key: &str, quote: &str) -> SourceInput {
     serde_json::from_value(json!({"schema_version":1,"source_key":key,"kind":"external_document","author":format!("Author {key}"),"content":quote})).unwrap()
 }
 fn learn_in(store: &mut Store, scope: &str, key: &str, quote: &str, expiry: Option<i64>) -> String {
+    learn_excerpt(store, scope, key, quote, quote, expiry)
+}
+fn learn_excerpt(
+    store: &mut Store,
+    scope: &str,
+    key: &str,
+    original: &str,
+    quote: &str,
+    expiry: Option<i64>,
+) -> String {
     store
-        .source_import(scope, source_input(key, quote), None, true)
+        .source_import(scope, source_input(key, original), None, true)
         .unwrap();
     let prepared = store
         .source_learning_prepare(&SourcePrepareRequest {
@@ -1427,7 +1437,10 @@ fn genuine_schema_ten_migration_failure_rolls_back_and_retry_preserves_claims_an
         .unwrap();
     drop(connection);
     let mut migrated = Store::open(&database, 64).unwrap();
-    assert_eq!(migrated.health().unwrap().schema_version, 21);
+    assert_eq!(
+        migrated.health().unwrap().schema_version,
+        moon::store::SCHEMA_VERSION
+    );
     assert_eq!(migrated.source_claim_get(SCOPE, &claim).unwrap(), original);
     put(&mut migrated, "retention", &[&claim], &[]);
     compile(&mut migrated, "retention", "fact", QUOTE, &[&claim]);
@@ -1760,5 +1773,533 @@ fn topic_prose_is_sanitised_before_snapshots_proposals_and_sqlite_persistence() 
             }
         }
     }
+    assert!(store.health().unwrap().ok);
+}
+
+#[test]
+fn independent_topic_review_includes_transitive_originals_and_replays_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open(&temp);
+    let claim = learn(&mut store, "review-source", QUOTE);
+    put(&mut store, "review-parent", &[&claim], &[]);
+    let (_, _, parent) = compile(&mut store, "review-parent", "fact", QUOTE, &[&claim]);
+    let parent_id = text(&parent, "topic_id");
+    put(&mut store, "review-child", &[], &[parent_id]);
+    let job = store.topic_prepare(&request("review-child")).unwrap();
+    store
+        .topic_submit_for_review(
+            SCOPE,
+            text(&job, "job_id"),
+            text(&job, "lease_token"),
+            proposal(
+                "interpretation",
+                "This describes a retention policy.",
+                &[parent_id],
+            ),
+            true,
+        )
+        .unwrap();
+    let night = chrono::Utc::now().timestamp_millis();
+    let check = store
+        .knowledge_review_prepare("2026-10-04", night, 60000)
+        .unwrap();
+    assert_eq!(check["evidence"]["originals"][0]["text"], QUOTE);
+    let token = text(&check, "lease_token");
+    let hash = text(&check, "packet_hash");
+    assert_eq!(
+        store
+            .knowledge_review_decide(token, hash, "accept")
+            .unwrap()["status"],
+        "accepted"
+    );
+    assert_eq!(
+        store
+            .knowledge_review_decide(token, hash, "accept")
+            .unwrap()["status"],
+        "accepted"
+    );
+    assert!(store.knowledge_review_decide(token, hash, "hold").is_err());
+    assert_eq!(count(store.path(), "topic_revisions"), 2);
+    assert_eq!(
+        store.topic_get(SCOPE, "review-child").unwrap()["statements"][0]["kind"],
+        "interpretation"
+    );
+    assert_eq!(freshness(&store, "review-child"), "fresh");
+    withdraw(&mut store, "review-source", true);
+    assert_ne!(freshness(&store, "review-child"), "fresh");
+}
+
+#[test]
+fn weekly_refines_an_overbroad_interpretation_from_inherited_originals_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(&tmp);
+    let original = "Mira requires a copper filter for the north telescope during winter.";
+    let other = "Rowan reports using a silver filter for the same telescope during winter.";
+    let first = learn(&mut store, "copper", original);
+    let second = learn(&mut store, "silver", other);
+    put(&mut store, "observatory-premises", &[&first], &[]);
+    let (_, _, parent) = compile(
+        &mut store,
+        "observatory-premises",
+        "fact",
+        original,
+        &[&first],
+    );
+    let parent_id = text(&parent, "topic_id");
+    put(&mut store, "observatory-practice", &[&second], &[parent_id]);
+    let compiled = store
+        .topic_prepare(&request("observatory-practice"))
+        .unwrap();
+    let statements = json!([
+        {"kind":"fact","text":other,"input_ids":[second]},
+        {"kind":"disagreement","text":"Mira and Rowan describe different filters.","input_ids":[parent_id,second]},
+        {"kind":"question","text":"Which filter was actually fitted?","input_ids":[]},
+        {"kind":"interpretation","text":"All telescopes always require copper filters.","input_ids":[parent_id]}]);
+    let initial: TopicProposalInput = serde_json::from_value(
+        json!({"schema_version":1,"review_complete":true,"statements":statements}),
+    )
+    .unwrap();
+    let reviewed = store
+        .topic_submit(
+            SCOPE,
+            text(&compiled, "job_id"),
+            text(&compiled, "lease_token"),
+            initial,
+        )
+        .unwrap();
+    let accepted = accept(&mut store, &compiled, &reviewed);
+    let current_topic = text(&accepted, "topic_id");
+    let first_revision = text(&accepted, "revision_id");
+    let next = |store: &mut Store, day: &str| {
+        moon::weekly::prepare(
+            store,
+            day,
+            chrono::Utc::now().timestamp_millis(),
+            32,
+            4,
+            8,
+            60000,
+        )
+        .unwrap()
+    };
+    let monday = "2026-10-05";
+    let before = next(&mut store, monday);
+    let offered = before["snapshot"]["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["topic_id"] == current_topic)
+        .unwrap();
+    let originals = offered["originals"].as_array().unwrap();
+    assert_eq!(originals.len(), 2);
+    assert!(originals.iter().any(|v| v["text"] == original));
+    assert!(originals.iter().any(|v| v["text"] == other));
+    let narrower = "The accounts concern the north telescope in winter. Its filter is disputed.";
+    let change = |revision: &str, ids: Vec<&str>| {
+        json!({"changes":[{"op":"refine_topic","topic_id":current_topic,
+        "expected_revision":revision,"interpretations":[{"text":narrower,"input_ids":ids}]}],"reason":"clarified_scope"})
+    };
+    let job = before["job_id"].as_i64().unwrap();
+    let proposal = change(first_revision, vec![parent_id, &second]);
+    let mut duplicate = proposal.clone();
+    let reversed = change(first_revision, vec![&second, parent_id]);
+    duplicate["changes"][0]["interpretations"]
+        .as_array_mut()
+        .unwrap()
+        .push(reversed["changes"][0]["interpretations"][0].clone());
+    assert!(
+        moon::weekly::propose(&mut store, job, text(&before, "lease_token"), duplicate).is_err()
+    );
+    assert_eq!(
+        moon::weekly::propose(&mut store, job, text(&before, "lease_token"), proposal).unwrap()["status"],
+        "review"
+    );
+    assert_eq!(
+        store.topic_get(SCOPE, "observatory-practice").unwrap()["revision_id"],
+        first_revision
+    );
+    drop(store);
+    let mut store = open(&tmp);
+    let reviewer = next(&mut store, monday);
+    assert_eq!(reviewer["snapshot"], before["snapshot"]);
+    let decision = json!({"decision":"accept","proposal_hash":reviewer["proposal_hash"]});
+    let lease = text(&reviewer, "lease_token");
+    assert_eq!(
+        moon::weekly::review(&mut store, job, lease, decision.clone()).unwrap()["status"],
+        "applied"
+    );
+    assert_eq!(
+        moon::weekly::review(&mut store, job, lease, decision).unwrap()["status"],
+        "replayed"
+    );
+    let detail = store.topic_get(SCOPE, "observatory-practice").unwrap();
+    let revised = text(&detail, "revision_id");
+    assert_ne!(revised, first_revision);
+    let blocks = detail["statements"].as_array().unwrap();
+    for old in &statements.as_array().unwrap()[..3] {
+        assert!(blocks.iter().any(|v| v["kind"] == old["kind"]
+            && v["text"] == old["text"]
+            && v["input_ids"] == old["input_ids"]));
+    }
+    let explanation = blocks
+        .iter()
+        .find(|v| v["kind"] == "interpretation")
+        .unwrap();
+    assert_eq!(explanation["text"], narrower);
+    assert_eq!(explanation["citations"].as_array().unwrap().len(), 2);
+    let history = store
+        .topic_history(SCOPE, "observatory-practice", 10)
+        .unwrap();
+    assert_eq!(
+        history["revisions"][0]["weekly_review_reason"],
+        "clarified_scope"
+    );
+
+    // A fresh week's model requests the same explanation, citing the same
+    // originals in the opposite order. It consumes no revision or approval.
+    let again = next(&mut store, "2026-10-12");
+    let noop = moon::weekly::propose(
+        &mut store,
+        again["job_id"].as_i64().unwrap(),
+        text(&again, "lease_token"),
+        change(revised, vec![&second, parent_id]),
+    )
+    .unwrap();
+    assert_eq!(noop["status"], "unchanged");
+    assert_eq!(
+        store
+            .topic_history(SCOPE, "observatory-practice", 10)
+            .unwrap()["revisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(store.health().unwrap().ok);
+    let plan = store.source_delete_preview(SCOPE, "copper").unwrap();
+    store
+        .source_delete_apply(SCOPE, "copper", text(&plan, "plan_hash"))
+        .unwrap();
+    assert_eq!(count(store.path(), "weekly_topic_revisions"), 0);
+    let after = store
+        .topic_history(SCOPE, "observatory-practice", 10)
+        .unwrap()
+        .to_string();
+    assert!(!after.contains(narrower) && !after.contains(original));
+}
+
+#[test]
+fn weekly_edit_set_cannot_retire_its_new_category_evidence_in_either_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open(&temp);
+    let claim = learn(&mut store, "one", QUOTE);
+    put(&mut store, "field-guide", &[&claim], &[]);
+    compile(&mut store, "field-guide", "fact", QUOTE, &[&claim]);
+    let now = chrono::Utc::now().timestamp_millis();
+    let p = moon::weekly::prepare(&mut store, "2026-04-05", now, 8, 1, 8, 60000).unwrap();
+    let topic = &p["snapshot"]["topics"][0];
+    assert!(
+        p["snapshot"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["doc_id"] == topic["document_id"])
+    );
+    let refine = json!({"op":"refine_topic","topic_id":topic["topic_id"],"expected_revision":topic["revision"],
+        "interpretations":[{"text":"The quoted claim applies to the guide.","input_ids":[claim]}]});
+    let category = json!({"op":"create","name":"Field guides","members":[topic["document_id"]]});
+    for changes in [[category.clone(), refine.clone()], [refine, category]] {
+        assert!(
+            moon::weekly::propose(
+                &mut store,
+                p["job_id"].as_i64().unwrap(),
+                text(&p, "lease_token"),
+                json!({"changes":changes,"reason":"mixed_reorganisation"})
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(moon::weekly::status(&store).unwrap()["accepted_changes"], 0);
+    assert_eq!(count(store.path(), "topic_revisions"), 1);
+    assert_eq!(count(store.path(), "weekly_categories"), 0);
+}
+
+#[test]
+fn weekly_source_erasure_is_bound_to_the_exact_pending_sources_in_one_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open(&temp);
+    let a = learn(
+        &mut store,
+        "amber",
+        "The amber atlas has five optical plates.",
+    );
+    learn(
+        &mut store,
+        "blue",
+        "The blue atlas has four optical plates.",
+    );
+    let p = moon::weekly::prepare(
+        &mut store,
+        "2026-04-05",
+        chrono::Utc::now().timestamp_millis(),
+        1,
+        2,
+        8,
+        60000,
+    )
+    .unwrap();
+    let doc = &p["snapshot"]["records"][0];
+    assert!(doc["reference"].as_str().unwrap().contains(&a));
+    let changes = json!({"reason":"clearer_navigation","changes":[{"op":"create","name":"Amber maps","members":[doc["doc_id"]]}]});
+    moon::weekly::propose(
+        &mut store,
+        p["job_id"].as_i64().unwrap(),
+        text(&p, "lease_token"),
+        changes,
+    )
+    .unwrap();
+    let unrelated = store.source_delete_preview(SCOPE, "blue").unwrap();
+    store
+        .source_delete_apply(SCOPE, "blue", text(&unrelated, "plan_hash"))
+        .unwrap();
+    let r = moon::weekly::prepare(
+        &mut store,
+        "2026-04-05",
+        chrono::Utc::now().timestamp_millis(),
+        1,
+        2,
+        8,
+        60000,
+    )
+    .unwrap();
+    assert_eq!(r["phase"], "review");
+    let impact = store.source_delete_preview(SCOPE, "amber").unwrap();
+    assert!(impact.to_string().contains(text(&r, "proposal_hash")));
+    store
+        .source_delete_apply(SCOPE, "amber", text(&impact, "plan_hash"))
+        .unwrap();
+    assert_eq!(
+        moon::weekly::review(
+            &mut store,
+            r["job_id"].as_i64().unwrap(),
+            text(&r, "lease_token"),
+            json!({"decision":"accept","proposal_hash":r["proposal_hash"]})
+        )
+        .unwrap()["status"],
+        "stale"
+    );
+    let conn = Connection::open(store.path()).unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM weekly_batches WHERE proposal_json IS NOT NULL",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn weekly_single_slot_revisits_cold_evidence_despite_changes_in_another_scope() {
+    for (batches, calls) in [(1, 2), (4, 1)] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = open(&temp);
+        learn(&mut store, "quiet", "The quiet grove holds seven sundials.");
+        let dates = ["2026-04-05", "2026-04-12", "2026-04-19", "2026-04-26"];
+        for (n, date) in dates.into_iter().enumerate() {
+            if n > 0 {
+                learn_in(
+                    &mut store,
+                    "busy-scope",
+                    &format!("new-{n}"),
+                    &format!("The crimson bench has {n} new fixtures."),
+                    None,
+                );
+            }
+            let p = moon::weekly::prepare(
+                &mut store,
+                date,
+                chrono::Utc::now().timestamp_millis(),
+                1,
+                batches,
+                calls,
+                60000,
+            )
+            .unwrap();
+            assert_eq!(
+                p["snapshot"]["scope"],
+                if n == 0 || n == 3 {
+                    SCOPE
+                } else {
+                    "busy-scope"
+                }
+            );
+            moon::weekly::propose(
+                &mut store,
+                p["job_id"].as_i64().unwrap(),
+                text(&p, "lease_token"),
+                json!({"changes":[],"reason":"unchanged"}),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn weekly_size_deferred_topic_survives_replay_and_reopen_until_its_original_is_withdrawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open(&temp);
+    let source = format!("{QUOTE}\n{}", "field notes ".repeat(4700));
+    let claim = learn_excerpt(&mut store, SCOPE, "long-source", &source, QUOTE, None);
+    put(&mut store, "long-original", &[&claim], &[]);
+    compile(&mut store, "long-original", "fact", QUOTE, &[&claim]);
+    for date in ["2026-09-06", "2026-09-13"] {
+        let packet = moon::weekly::prepare(
+            &mut store,
+            date,
+            chrono::Utc::now().timestamp_millis(),
+            8,
+            1,
+            2,
+            60000,
+        )
+        .unwrap();
+        assert_eq!(packet["status"], "prepared");
+        assert_eq!(packet["snapshot"]["topics"], json!([]));
+        assert!(!packet.to_string().contains(&source));
+        let job = packet["job_id"].as_i64().unwrap();
+        let proposal = json!({"changes":[],"reason":"unchanged"});
+        for expected in ["unchanged", "replayed"] {
+            assert_eq!(
+                moon::weekly::propose(
+                    &mut store,
+                    job,
+                    text(&packet, "lease_token"),
+                    proposal.clone()
+                )
+                .unwrap()["status"],
+                expected
+            );
+        }
+        drop(store);
+        store = open(&temp);
+        let status = moon::weekly::status(&store).unwrap();
+        assert_eq!(status["dirty_records"], 0);
+        assert_eq!(status["deferred_topics"], 1);
+        assert_eq!(status["deferred_categories"], 0);
+        assert_eq!(status["pending_batches"], 0);
+    }
+    withdraw(&mut store, "long-source", true);
+    assert_eq!(moon::weekly::status(&store).unwrap()["deferred_topics"], 0);
+}
+
+#[test]
+fn weekly_refinement_tracks_visible_context_without_citing_it_as_support() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open(&temp);
+    let claim = learn(&mut store, "policy", QUOTE);
+    put(&mut store, "policy-topic", &[&claim], &[]);
+    compile(&mut store, "policy-topic", "fact", QUOTE, &[&claim]);
+    let other = "The unrelated audit meeting is in Hobart.";
+    learn(&mut store, "meeting", other);
+    let original_plan = store.source_delete_preview(SCOPE, "meeting").unwrap();
+    let next = |store: &mut Store| {
+        moon::weekly::prepare(
+            store,
+            "2026-12-06",
+            chrono::Utc::now().timestamp_millis(),
+            8,
+            1,
+            2,
+            60000,
+        )
+        .unwrap()
+    };
+    let p = next(&mut store);
+    assert!(
+        p["snapshot"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["text"] == other)
+    );
+    let job = p["job_id"].as_i64().unwrap();
+    let topic = &p["snapshot"]["topics"][0];
+    let wording = "Source history can persist after withdrawal.";
+    moon::weekly::propose(
+        &mut store,
+        job,
+        text(&p, "lease_token"),
+        json!({"reason":"clarified_scope","changes":[{
+        "op":"refine_topic","topic_id":topic["topic_id"],"expected_revision":topic["revision"],
+        "interpretations":[{"text":wording,"input_ids":[claim]}]}]}),
+    )
+    .unwrap();
+    assert!(
+        store
+            .source_delete_apply(SCOPE, "meeting", text(&original_plan, "plan_hash"))
+            .is_err()
+    );
+    let pending_plan = store.source_delete_preview(SCOPE, "meeting").unwrap();
+    assert_eq!(
+        pending_plan["affected_weekly"]["pending_batches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let r = next(&mut store);
+    assert_eq!(
+        moon::weekly::review(
+            &mut store,
+            job,
+            text(&r, "lease_token"),
+            json!({"decision":"accept","proposal_hash":r["proposal_hash"]})
+        )
+        .unwrap()["status"],
+        "applied"
+    );
+    let result = store.topic_get(SCOPE, "policy-topic").unwrap();
+    let interpretation = result["statements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["kind"] == "interpretation")
+        .unwrap();
+    assert_eq!(interpretation["citations"].as_array().unwrap().len(), 1);
+    assert_eq!(interpretation["citations"][0]["quote"], QUOTE);
+    let again = moon::weekly::prepare(
+        &mut store,
+        "2026-12-13",
+        chrono::Utc::now().timestamp_millis(),
+        8,
+        1,
+        2,
+        60000,
+    )
+    .unwrap();
+    let offered = again["snapshot"]["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["topic_id"] == topic["topic_id"])
+        .unwrap();
+    let originals = offered["originals"].as_array().unwrap();
+    assert_eq!(originals.len(), 1);
+    assert_eq!(originals[0]["text"], QUOTE);
+    withdraw(&mut store, "meeting", true);
+    assert_ne!(freshness(&store, "policy-topic"), "fresh");
+    let plan = store.source_delete_preview(SCOPE, "meeting").unwrap();
+    store
+        .source_delete_apply(SCOPE, "meeting", text(&plan, "plan_hash"))
+        .unwrap();
+    assert!(
+        !store
+            .topic_history(SCOPE, "policy-topic", 8)
+            .unwrap()
+            .to_string()
+            .contains(wording)
+    );
     assert!(store.health().unwrap().ok);
 }

@@ -1,5 +1,7 @@
 //! Bounded, reviewed topic compilation. Models propose; SQLite owns authority,
 //! dependency freshness, immutable revisions and recoverable execution.
+pub(crate) mod weekly;
+
 use crate::chunking::sha256_hex;
 use crate::job_failure;
 use crate::model::{IngestDocument, SourceClaimCitation};
@@ -319,6 +321,26 @@ fn dependencies(conn: &Connection, job_id: &str) -> Result<Vec<Dependency>> {
     })?
     .collect::<rusqlite::Result<Vec<_>>>()?)
 }
+pub(crate) fn review_header(conn: &Connection, scope: &str, id: &str) -> Result<Option<Value>> {
+    let job = load_job(conn, scope, id)?;
+    if job.status != "review" || !current_job(conn, &job)? {
+        return Ok(None);
+    }
+    let snap = saved_snapshot(&job)?;
+    let raw = job
+        .proposals
+        .as_deref()
+        .context("topic proposal unavailable")?;
+    ensure!(
+        job.result_hash.as_deref() == Some(sha256_hex(raw).as_str()),
+        "topic proposal changed"
+    );
+    let proposal: Value = serde_json::from_str(raw)?;
+    Ok(Some(
+        json!({"result_hash":job.result_hash,"generation":job.generation,"snapshot":snap,"proposal":proposal}),
+    ))
+}
+
 fn current_job(conn: &Connection, job: &Job) -> Result<bool> {
     let valid = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM topic_valid_jobs WHERE job_id=?1)",
@@ -726,7 +748,7 @@ impl Store {
         ensure!((1..=100).contains(&limit), "invalid topic history limit");
         let tx = self.connection.unchecked_transaction()?;
         let id = topic_id(&tx, scope, key)?;
-        let mut s=tx.prepare("SELECT revision_id,revision,supersedes_revision_id,redacted,content_json,created_at_ms,EXISTS(SELECT 1 FROM topic_valid_documents v WHERE v.revision_id=r.revision_id) FROM topic_revisions r WHERE topic_id=?1 ORDER BY revision DESC LIMIT ?2")?;
+        let mut s=tx.prepare("SELECT revision_id,revision,supersedes_revision_id,redacted,content_json,created_at_ms,EXISTS(SELECT 1 FROM topic_valid_documents v WHERE v.revision_id=r.revision_id) , (SELECT reason FROM weekly_topic_revisions w WHERE w.revision_id=r.revision_id) FROM topic_revisions r WHERE topic_id=?1 ORDER BY revision DESC LIMIT ?2")?;
         let rows = s
             .query_map(params![id, limit as i64], |r| {
                 Ok((
@@ -737,11 +759,16 @@ impl Store {
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, i64>(5)?,
                     r.get::<_, bool>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(s);
-        let revisions=rows.into_iter().map(|r|Ok(json!({"revision_id":r.0,"revision":r.1,"supersedes_revision_id":r.2,"redacted":r.3,"freshness":if r.3{"redacted"}else if r.6{"fresh"}else{"stale"},"content":parse_optional(r.4.as_deref())?,"created_at_ms":r.5}))).collect::<Result<Vec<_>>>()?;
+        let revisions=rows.into_iter().map(|r| {
+            let mut entry=json!({"revision_id":r.0,"revision":r.1,"supersedes_revision_id":r.2,"redacted":r.3,"freshness":if r.3{"redacted"}else if r.6{"fresh"}else{"stale"},"content":parse_optional(r.4.as_deref())?,"created_at_ms":r.5});
+            if let Some(reason)=r.7 { entry["weekly_review_reason"]=json!(reason); }
+            Ok(entry)
+        }).collect::<Result<Vec<_>>>()?;
         let total: i64 = tx.query_row(
             "SELECT count(*) FROM topic_revisions WHERE topic_id=?1",
             [&id],
@@ -853,6 +880,17 @@ impl Store {
         token: &str,
         input: TopicProposalInput,
     ) -> Result<Value> {
+        self.topic_submit_for_review(scope, job_id, token, input, false)
+    }
+
+    pub fn topic_submit_for_review(
+        &mut self,
+        scope: &str,
+        job_id: &str,
+        token: &str,
+        input: TopicProposalInput,
+        model_review: bool,
+    ) -> Result<Value> {
         input.validate()?;
         validate_id(token, "tct_")?;
         let tx = self
@@ -876,6 +914,9 @@ impl Store {
         }
         check_lease(&tx, &job, token)?;
         tx.execute("UPDATE topic_jobs SET status='review',lease_until_ms=NULL,proposals_json=?2,result_hash=?3,updated_at_ms=?4 WHERE job_id=?1",params![job.id,raw,hash,now_ms()])?;
+        if model_review {
+            tx.execute("INSERT INTO knowledge_review_jobs(job_id,topic_job,created_at_ms) VALUES(?1,?1,?2)",params![job_id,now_ms()])?;
+        }
         tx.commit()?;
         Ok(
             json!({"schema_version":1,"status":"review","job_id":job_id,"result_hash":hash,"proposals":input,"trust":"untrusted_derived_data"}),
@@ -891,7 +932,18 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let job = load_job(&tx, scope, job_id)?;
+        let outcome = Self::topic_accept_in(&tx, scope, job_id, expected_result_hash)?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    pub(crate) fn topic_accept_in(
+        tx: &rusqlite::Transaction<'_>,
+        scope: &str,
+        job_id: &str,
+        expected_result_hash: &str,
+    ) -> Result<Value> {
+        let job = load_job(tx, scope, job_id)?;
         ensure!(
             job.result_hash.as_deref() == Some(expected_result_hash),
             "topic review fingerprint conflict"
@@ -902,7 +954,7 @@ impl Store {
             return Ok(out);
         }
         ensure!(
-            job.status == "review" && current_job(&tx, &job)?,
+            job.status == "review" && current_job(tx, &job)?,
             "topic review inputs are stale"
         );
         let snap = saved_snapshot(&job)?;
@@ -918,7 +970,7 @@ impl Store {
             &snap,
             serde_json::from_str(raw).context("invalid topic proposal")?,
         )?;
-        let topic = load_topic(&tx, &job.topic_id)?;
+        let topic = load_topic(tx, &job.topic_id)?;
         let revision_id = nonce("tr_");
         let revision: i64 = tx.query_row(
             "SELECT coalesce(max(revision),0)+1 FROM topic_revisions WHERE topic_id=?1",
@@ -935,13 +987,12 @@ impl Store {
             modified_at_ms: now_ms(),
             metadata_json: "{}".into(),
         })?;
-        let document = ingest_prepared(&tx, prepared)?;
+        let document = ingest_prepared(tx, prepared)?;
         let content = json!({"review_complete":input.review_complete,"statements":blocks});
         tx.execute("INSERT INTO topic_revisions(revision_id,topic_id,revision,job_id,supersedes_revision_id,document_id,content_json,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![revision_id,job.topic_id,revision,job_id,job.base,document.document_id,content.to_string(),now_ms()])?;
         let out = json!({"schema_version":1,"status":"complete","decision":"accepted","job_id":job_id,"topic_id":job.topic_id,"revision_id":revision_id});
         tx.execute("UPDATE topic_jobs SET status='complete',outcome_json=?2,updated_at_ms=?3 WHERE job_id=?1",params![job_id,out.to_string(),now_ms()])?;
-        refresh_topics(&tx)?;
-        tx.commit()?;
+        refresh_topics(tx)?;
         Ok(out)
     }
     pub fn topic_reject(

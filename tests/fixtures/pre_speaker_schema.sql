@@ -1,3 +1,9 @@
+-- Discard the newer vault tables before reconstructing the historical fixture.
+DROP TABLE vault_write_receipts;
+DROP TABLE vault_write_revisions;
+DROP TABLE vault_explicit_intake;
+DROP TABLE l1_intake_jobs;
+DELETE FROM schema_migrations WHERE version=22;
 -- Test-only reconstruction of the schema-18 ACL views and guards.
 DROP VIEW chat_recallable_memories;
 DROP VIEW memory_ineligible_reply_dependencies;

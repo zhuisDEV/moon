@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 25;
 const DEFAULT_CHUNK_CHARS: usize = 1_400;
 const DEFAULT_CHUNK_OVERLAP_CHARS: usize = 180;
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
@@ -31,6 +31,22 @@ const MAX_QUERY_BYTES: usize = 16 * 1024;
 const MAX_EMBED_BATCH_CHARS: usize = 100_000;
 const EMBEDDING_LEASE_MS: i64 = 120_000;
 const MAX_EMBED_ATTEMPTS: i64 = 5;
+// Shared by the read-only scheduler probe and the transactional claim.
+const AVAILABLE_EMBEDDING_JOBS: &str = "FROM embedding_queue q
+    JOIN chunks c ON c.id = q.chunk_id
+    JOIN documents d ON d.id = c.document_id
+    LEFT JOIN memory_items m ON m.document_id = d.id
+    WHERE d.active = 1 AND m.superseded_by IS NULL
+      AND (m.valid_until_ms IS NULL OR m.valid_until_ms > ?1)
+      AND (d.source_kind <> 'source_claim' OR EXISTS (
+          SELECT 1 FROM source_valid_claims sc WHERE sc.document_id = d.id
+      ))
+      AND (d.source_kind <> 'topic_summary' OR EXISTS (
+          SELECT 1 FROM topic_valid_documents tv WHERE tv.document_id = d.id
+      ))
+      AND (q.lease_until_ms IS NULL OR q.lease_until_ms <= ?1)
+      AND (q.next_attempt_at_ms IS NULL OR q.next_attempt_at_ms <= ?1)
+      AND q.attempts < ?2";
 const RRF_K: f64 = 60.0;
 
 static REGISTER_VECTOR_EXTENSION: Once = Once::new();
@@ -401,6 +417,41 @@ impl Store {
             )?;
         }
 
+        if existing_version < 22 {
+            transaction.execute_batch(include_str!("../migrations/0022_vault_intake.sql"))?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(22, ?1)",
+                [now_ms()],
+            )?;
+        }
+
+        if existing_version < 23 {
+            transaction.execute_batch(include_str!("../migrations/0023_relationships.sql"))?;
+            transaction
+                .execute_batch(include_str!("../migrations/0023_relationship_review.sql"))?;
+            transaction.execute_batch(include_str!("../migrations/0023_knowledge_reviews.sql"))?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(23, ?1)",
+                [now_ms()],
+            )?;
+        }
+        if existing_version < 24 {
+            transaction.execute_batch(include_str!("../migrations/0024_weekly_categories.sql"))?;
+            transaction.execute_batch(include_str!("../migrations/0024_weekly_topics.sql"))?;
+            transaction.execute_batch(include_str!("../migrations/0024_weekly_review.sql"))?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(24, ?1)",
+                [now_ms()],
+            )?;
+        }
+        if existing_version < 25 {
+            transaction.execute_batch(include_str!("../migrations/0025_audit_review.sql"))?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(25,?1)",
+                [now_ms()],
+            )?;
+        }
+
         let existing_dimensions = transaction
             .query_row(
                 "SELECT value FROM metadata WHERE key = 'embedding_dimensions'",
@@ -578,6 +629,15 @@ impl Store {
         Ok(outcome)
     }
 
+    /// Probe the next claim without constructing an embedding provider or taking a lease.
+    pub fn has_ready_embeddings(&self) -> Result<bool> {
+        Ok(self.connection.query_row(
+            &format!("SELECT EXISTS(SELECT 1 {AVAILABLE_EMBEDDING_JOBS})"),
+            params![now_ms(), MAX_EMBED_ATTEMPTS],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn embed_pending(
         &mut self,
         provider: &dyn EmbeddingProvider,
@@ -613,24 +673,12 @@ impl Store {
         prune_inactive_embedding_jobs(&transaction, claimed_at)?;
         let worker_id = random_nonce(&transaction)?;
         let mut selected = {
-            let mut statement = transaction.prepare(
+            let mut statement = transaction.prepare(&format!(
                 "SELECT q.chunk_id, c.content, d.source_kind, d.scope
-                 FROM embedding_queue q
-                 JOIN chunks c ON c.id = q.chunk_id
-                 JOIN documents d ON d.id = c.document_id
-                 WHERE d.active = 1
-                   AND (d.source_kind <> 'source_claim' OR EXISTS (
-                       SELECT 1 FROM source_valid_claims sc WHERE sc.document_id = d.id
-                   ))
-                   AND (d.source_kind <> 'topic_summary' OR EXISTS (
-                       SELECT 1 FROM topic_valid_documents tv WHERE tv.document_id = d.id
-                   ))
-                   AND (q.lease_until_ms IS NULL OR q.lease_until_ms <= ?1)
-                   AND (q.next_attempt_at_ms IS NULL OR q.next_attempt_at_ms <= ?1)
-                   AND q.attempts < ?2
+                 {AVAILABLE_EMBEDDING_JOBS}
                  ORDER BY q.priority DESC, q.queued_at_ms, q.chunk_id
                  LIMIT ?3",
-            )?;
+            ))?;
             statement
                 .query_map(
                     params![claimed_at, MAX_EMBED_ATTEMPTS, limit.clamp(1, 1_000) as i64],
@@ -2175,7 +2223,7 @@ fn validate_unit_interval(name: &str, value: f64) -> Result<()> {
     Ok(())
 }
 
-fn safe_fts_queries(query: &str) -> Result<(String, String)> {
+pub(crate) fn safe_fts_queries(query: &str) -> Result<(String, String)> {
     let mut terms = query
         .split(|character: char| {
             !character.is_alphanumeric() && character != '_' && character != '-'

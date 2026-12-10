@@ -3,9 +3,33 @@
   "kind": "context-engine",
   "commandAliases": [{ "name": "moonpublic", "kind": "runtime-slash" }],
   "contracts": {
-    "tools": ["moon_source_learn", "moon_topic_compile"]
+    "tools": [
+      "moon_source_learn",
+      "moon_topic_compile",
+      "moon_search",
+      "moon_read",
+      "moon_links",
+      "moon_browse",
+      "moon_write"
+    ]
   },
   "toolMetadata": {
+    "moon_search": {
+      "profiles": ["coding", "messaging"]
+    },
+    "moon_browse": {
+      "profiles": ["coding", "messaging"]
+    },
+    "moon_links": {
+      "profiles": ["coding", "messaging"]
+    },
+    "moon_read": {
+      "profiles": ["coding", "messaging"]
+    },
+    "moon_write": {
+      "optional": true,
+      "sideEffecting": true
+    },
     "moon_source_learn": {
       "optional": true
     },

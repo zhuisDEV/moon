@@ -449,8 +449,9 @@ Deno.test("L1 reports safe phase and code while preserving evidence and replay i
   for (
     const { failure, expected } of [
       { failure: "model", expected: "phase=model code=backend_error" },
+      { failure: "malformed", expected: "phase=normalise code=invalid_batch" },
       { failure: "config", expected: "phase=config code=invalid_response" },
-      { failure: "context", expected: "phase=internal code=unknown" },
+      { failure: "context", expected: "phase=prepare code=command_failed" },
     ]
   ) {
     const logs: string[] = [];
@@ -463,6 +464,9 @@ Deno.test("L1 reports safe phase and code while preserving evidence and replay i
     if (!evidenceId) throw new Error("synthetic accepted turn was rejected");
     const base = apiFor(() => {
       modelCalls += 1;
+      if (failure === "malformed") {
+        return { payloads: [{ text: JSON.stringify({ error: privateText }) }] };
+      }
       throw Object.assign(new Error(privateText), {
         phase: "normalise",
         code: "missing_selected_evidence",
@@ -501,6 +505,17 @@ Deno.test("L1 reports safe phase and code while preserving evidence and replay i
                   l2: { enabled: false, timezone: "Australia/Sydney" },
                 },
               };
+            } else if (argv.includes("l1-prepare")) {
+              result = {
+                status: "prepared",
+                session_id: evidenceId,
+                lease_token: "fixture-lease",
+                scope: "private:test",
+                user_text: "Synthetic accepted user evidence.",
+                verified_sender: "discord:111111111111111111",
+                completed_at_ms: 100,
+                session_key: "agent:main:test",
+              };
             } else if (argv.includes("related")) {
               if (failure === "context") throw new Error(privateText);
               result = { memories: [], references: [] };
@@ -517,8 +532,13 @@ Deno.test("L1 reports safe phase and code while preserving evidence and replay i
     const engine = __moonTest.createMoonContextEngine(api);
     equal(await engine.commitTurn(params), { status: "committed" });
     equal(await engine.commitTurn(params), { status: "duplicate" });
+    equal(modelCalls, 0);
+    await __moonTest.createLearningScheduler(api, undefined, {
+      l1: true,
+      l2: false,
+    }).tick();
     equal(records, 2);
-    equal(modelCalls, failure === "model" ? 1 : 0);
+    equal(modelCalls, ["model", "malformed"].includes(failure) ? 1 : 0);
     equal(logs, [
       `moon learning degraded ${expected}; inspect moon config validate and moon learning status`,
     ]);
@@ -527,7 +547,11 @@ Deno.test("L1 reports safe phase and code while preserving evidence and replay i
       commands.some((argv) =>
         argv.includes("record-runtime") && argv.includes("error")
       ),
-      true,
+      failure !== "config",
+    );
+    equal(
+      commands.some((argv) => argv.includes("l1-fail")),
+      failure !== "config",
     );
   }
 });

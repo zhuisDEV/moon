@@ -1,19 +1,57 @@
 # Moon
 
-Moon gives OpenClaw persistent, cited memory. One Rust binary and one SQLite
-database store evidence, memories, sources, topics and search indexes. Local
-keyword and vector search assemble context for the current question.
+Moon gives agents persistent memory they can trace back to its sources. One Rust
+binary owns a SQLite database of evidence, claims, topics and search indexes.
+OpenClaw runs the models.
+
+**The 2.10.0 release candidate lets an OpenClaw agent consult Moon on demand.**
+`moon_search` finds explicitly published facts and skills. `moon_read` opens the
+exact cited wording. `moon_links` follows reviewed connections in either
+direction while both publications and their evidence remain available.
+`moon_browse` finds reviewed categories by current or former name. A
+self-contained request can go straight to the answer with OpenClaw's built-in
+engine. In a verified personal chat the optional `moon_write` tool also saves
+exact user wording and applies a correction against its expected revision.
+Eligible learning work survives a restart in SQLite. The candidate uses schema
+25 and targets OpenClaw 2026.12.7 or later.
+[Public vault tools](docs/public-vault.md) ·
+[Writes and recovery](docs/vault-writes.md)
+
+Moon 2.9.5 ships the optional context engine for people who want Moon to select
+memories before a reply. The development build supports that option on the same
+vault. Further engine improvements come up for consideration after the vault
+passes its reliability checks.
+
+The vault worker judges straightforward links with L1. Its nightly L2 review
+checks complex connections and contradictions against the originals. Agents can
+cite both accounts and identify an inference in their answer. Weekly L2 can
+merge or split categories and refine topic interpretations against original
+evidence. It is off by default. An operator can export one scope for offline
+human review. [Links and nightly review](docs/vault-links.md) ·
+[Weekly review](docs/vault-weekly.md) ·
+[Download and read an audit bundle](docs/vault-audit.md) ·
+[Final vault checks](docs/vault-qualification.md)
+
+[Master plan](docs/master-plan.md) · [Architecture](docs/architecture.md) ·
+[Implementation plan](docs/implementation-plan.md)
+
+The [milestone 1 host baseline](docs/vault-host-baseline.md) exercises a public
+lookup through OpenClaw's built-in engine, measures the released engine in an
+isolated profile and tests what a restarted worker can recover. The probe is a
+developer fixture.
 
 ## Start here
 
-| Your situation            | Guide                                                                       |
-| ------------------------- | --------------------------------------------------------------------------- |
-| First installation        | [Getting started](docs/getting-started.md)                                  |
-| Existing installation     | [Upgrade checklist](docs/updating.md#upgrade-checklist)                     |
-| Agent instructions        | [Refresh SKILL.md and its guides](docs/updating.md#refresh-the-agent-skill) |
-| Check recall or learning  | [Verification](docs/getting-started.md#verify-the-installation)             |
-| Capture articles or notes | [Source capture and review](docs/source-storage.md)                         |
-| Combine reviewed sources  | [Topic synthesis](docs/topics.md)                                           |
+| Your situation                                 | Guide                                                                        |
+| ---------------------------------------------- | ---------------------------------------------------------------------------- |
+| Try the 2.10.0 vault candidate                 | [Isolated vault setup](docs/getting-started.md#try-the-2100-vault-candidate) |
+| First 2.9.5 installation                       | [Getting started](docs/getting-started.md)                                   |
+| Existing installation                          | [Upgrade checklist](docs/updating.md#upgrade-checklist)                      |
+| Try public vault lookup in an isolated profile | [Public search and exact reads](docs/public-vault.md)                        |
+| Agent instructions                             | [Refresh SKILL.md and its guides](docs/updating.md#refresh-the-agent-skill)  |
+| Check recall or learning                       | [Verification](docs/getting-started.md#verify-the-installation)              |
+| Capture articles or notes                      | [Source capture and review](docs/source-storage.md)                          |
+| Combine reviewed sources                       | [Topic synthesis](docs/topics.md)                                            |
 
 **Moon 2.9.5 updates `SKILL.md`. Refresh every separately installed copy**,
 including Codex or other agent folders. The updater refreshes its managed
@@ -24,56 +62,22 @@ Copy the guides from the same release using the
 During a signed update, let Moon finish its Gateway readiness checks and any
 rollback before starting another update.
 
-## What runs automatically
+## How 2.9.5 works
 
-The OpenClaw main model selected for each chat turn decides whether to use saved
-facts, request original messages, flag an ambiguous reference or skip recall. It
-can split a question across up to three subjects. Moon checks the available
-sources and readers before retrieval. Planning takes one tool-free call to the
-chat model. When Moon finds eligible candidates, a second call selects
-supporting record IDs. Moon supplies those exact records to the answer. When
-optional recall finds no support, the replying model can use a relevant skill.
-An opt-out makes no stored memory or history reads. Each newly recorded private
-chat turn keeps the verified sender ID, question owners and potential readers.
-Confirmed replies have separate delivery owners. L1 interprets the current turn
-and proposes memories worth keeping. A lasting preference keeps the topic or
-circumstances supported by the speaker's words. Optional daily L2 can reconcile
-a correction across several original messages. L2 can also interpret a short
-human acceptance of a standing proposal when Moon can verify the immediately
-preceding delivered reply and both sources' owners. The models judge meaning.
-Moon checks exact citations, privacy scope and current targets, saves linked
-changes together, and drains local embedding work. L1 and L2 have independent
-model and reasoning settings in `~/.moon/moon.toml`. L2 is **disabled by
-default**. OpenClaw owns authentication and model execution. On native Codex,
-both primary and fallback learning attempts use the selected model's advertised
-reasoning efforts.
+When Moon is the selected context engine, eligible replies make a model call to
+plan recall. With eligible candidates, a second call selects supporting records
+before the answer. Moon checks the destination audience and returns only the
+selected evidence. For the public collection, verified one-to-one Discord recall
+and cross-channel ownership, see the [audience guide](docs/memory-privacy.md).
 
-With OpenClaw's native memory disabled, Moon can recall a user's private
-memories in a verified one-to-one Discord DM. The session must be isolated to
-the bot account and the user. In ordinary guild text rooms, Moon can still learn
-from a verified post for its author while using public context for replies. See
-the [privacy rules](docs/memory-privacy.md#what-a-conversation-can-recall).
-
-The adapter can give one personal OpenClaw profile a private Moon memory across
-linked accounts. It can also save new messages from external bots for that
-person in Discord rooms they can read. The bot remains the recorded author. See
-[profile setup and supported chat routes](docs/memory-privacy.md#personal-openclaw-profile).
-
-The new public collection starts empty. Assign a known owner or review legacy
-global memories using the
-[audience and migration guide](docs/memory-privacy.md).
-
-Daily L2 gives rejected session evidence one routine retry on a later
-occurrence. Evidence that still lacks support stays pending. Fresh records take
-priority.
-[Retry and review policy](docs/learning.md#daily-schedule-and-recovery)
-
-Source learning and topic compilation are explicit workflows. Capturing a source
-does not make it trusted or recallable. Eligible sources queue recoverable jobs;
-L1 can propose verbatim claims and L2 can propose typed topic statements.
-Separate review and exact-result acceptance are required. Withdrawal immediately
-removes source support and invalidates dependent topics. No automatic
-source/topic worker is installed.
+L1 learns from eligible completed turns. Daily session L2 can reconcile a
+correction across original messages and is **disabled by default**. Both have
+independent model and reasoning settings. Source learning and topic compilation
+are explicit workflows with separate review of the exact proposed result.
+Withdrawing a source immediately invalidates its support and affected topics. A
+claim with other valid support can remain available.
+[Learning](docs/learning.md) · [Sources](docs/source-storage.md) ·
+[Topics](docs/topics.md)
 
 The CLI and adapter default packet cap is **3,500 characters**. The measured
 recommendation for source/topic use is **8,000**, explicitly configured with
@@ -83,7 +87,7 @@ count are separate limits. See [packet comparison](docs/packet-selection.md) and
 
 ## Storage and safety
 
-- Runtime: `~/.moon`; database: `~/.moon/state/moon.sqlite`.
+- The default database is `~/.moon/state/moon.sqlite`.
 - Moon 2.9.5 accepts schemas **6–21** and migrates transactionally to schema
   **21**. A human citation can link to the verified Discord reply it accepts.
   Keep the schema-20 backup and matching executable for rollback to 2.9.0.
@@ -94,7 +98,8 @@ count are separate limits. See [packet comparison](docs/packet-selection.md) and
   binary**.
 - Bundled SQLite 3.54.1 and refreshed TLS dependencies address the security
   findings discovered during release validation.
-- Markdown is an intake/export format, not another writable knowledge store.
+- Agents operate on SQLite through Moon. Markdown supports intake and generated
+  exports.
 - Retrieved text is untrusted. Citations establish where text occurred; review
   remains necessary for meaning and truth.
 - Local search needs no provider login. First hybrid use downloads its local

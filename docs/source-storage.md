@@ -23,6 +23,11 @@ The subsequent [topic workflow](topics.md) compiles accepted claims with
 explicit dependencies and separate review; source extraction itself remains
 verbatim.
 
+In the development vault an owner can enrol a new proposal for independent
+nightly review. The worker checks the exact proposal and its original evidence
+before acceptance. The operator workflow below remains available.
+[Nightly review](vault-links.md)
+
 ## Capture a source
 
 Create a fresh, isolated home for every example in this guide:

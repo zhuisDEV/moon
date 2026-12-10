@@ -21,6 +21,7 @@ use tar::Archive;
 use url::Url;
 use wait_timeout::ChildExt;
 
+pub mod bridge;
 mod tls;
 
 pub const DEFAULT_RELEASE_BASE_URL: &str = "https://github.com/zhuisDEV/moon/releases";
@@ -439,17 +440,137 @@ fn inspect_openclaw_config_at(config_path: Option<&Path>) -> Result<MoonIntegrat
         config_path: Some(path.to_path_buf()),
         plugin_enabled,
         plugin_config,
-        context_engine_slot: root
-            .pointer("/plugins/slots/contextEngine")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        memory_slot: root
-            .pointer("/plugins/slots/memory")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        context_engine_slot: configured_slot(&root, "contextEngine")?,
+        memory_slot: configured_slot(&root, "memory")?,
         moon_path,
         moon_home,
     })
+}
+
+// A missing slot selects OpenClaw's built-in default. A present, malformed
+// value must not become a default merely because it failed string parsing.
+fn configured_slot(root: &Value, name: &str) -> Result<Option<String>> {
+    let Some(value) = root.pointer(&format!("/plugins/slots/{name}")) else {
+        return Ok(None);
+    };
+    let id = value.as_str().context("invalid OpenClaw plugin slot")?;
+    ensure!(
+        !id.is_empty()
+            && id.trim() == id
+            && id.len() <= 256
+            && !id.chars().any(char::is_control)
+            && crate::redaction::redact_text(id).count == 0,
+        "invalid OpenClaw plugin slot"
+    );
+    Ok(Some(id.to_owned()))
+}
+
+fn validate_slot_policy(engine: Option<&str>, memory: Option<&str>) -> Result<()> {
+    match engine.unwrap_or("legacy") {
+        "legacy" => Ok(()),
+        "moon" => {
+            ensure!(
+                memory == Some("none"),
+                "the selected Moon context engine requires memory=none"
+            );
+            Ok(())
+        }
+        _ => anyhow::bail!("unsupported OpenClaw context engine selection"),
+    }
+}
+
+fn check_gateway_slots(report: &Value, snapshot: &MoonIntegrationSnapshot) -> Result<()> {
+    ensure!(
+        report.get("valid").and_then(Value::as_bool) == Some(true),
+        "invalid Gateway configuration"
+    );
+    if let Some(expected) = &snapshot.config_path {
+        let actual = report["path"]
+            .as_str()
+            .context("Gateway did not identify its profile")?;
+        ensure!(
+            paths_match(expected, Path::new(actual)),
+            "running OpenClaw Gateway belongs to another profile"
+        );
+    }
+    // These hashes are present on hosts supporting configuration revisions.
+    // A pending saved revision cannot attest which slots the process uses.
+    if let Some(saved) = report["configRevisionHash"].as_str() {
+        ensure!(
+            report["appliedConfigHash"].as_str() == Some(saved),
+            "Gateway configuration revision is not applied"
+        );
+    }
+    let config = report
+        .get("config")
+        .and_then(Value::as_object)
+        .context("missing effective Gateway configuration")?;
+    let root = config
+        .get("plugins")
+        .context("missing Gateway plugin configuration")?;
+    let selected = |name: &str| -> Result<Option<&str>> {
+        root.pointer(&format!("/slots/{name}"))
+            .map(|v| v.as_str().context("invalid Gateway plugin slot"))
+            .transpose()
+    };
+    let engine = selected("contextEngine")?.unwrap_or("legacy");
+    let memory = selected("memory")?.unwrap_or("memory-core");
+    ensure!(
+        snapshot.context_engine_slot.as_deref().unwrap_or("legacy") == engine
+            && snapshot.memory_slot.as_deref().unwrap_or("memory-core") == memory,
+        "effective OpenClaw slots differ from the update profile"
+    );
+    Ok(())
+}
+
+fn check_vault_tools(manifest: &Value, inspection: &Value, vault: bool) -> Result<bool> {
+    let Some(tools) = manifest
+        .pointer("/contracts/tools")
+        .and_then(Value::as_array)
+    else {
+        return Ok(false);
+    };
+    if !tools.iter().any(|t| t == "moon_search") {
+        return Ok(false);
+    }
+    let registered = inspection
+        .pointer("/plugin/toolNames")
+        .and_then(Value::as_array)
+        .context("missing Moon runtime tools")?;
+    ensure!(
+        tools
+            .iter()
+            .all(|tool| tool.is_string() && registered.contains(tool))
+            && registered.iter().all(|tool| tools.contains(tool)),
+        "OpenClaw vault tools differ from the installed Moon manifest"
+    );
+    if vault {
+        ensure!(
+            inspection
+                .pointer("/plugin/hookCount")
+                .and_then(Value::as_u64)
+                == Some(0)
+                && inspection
+                    .pointer("/plugin/hookNames")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty),
+            "Moon registered conversation hooks in a vault-only profile"
+        );
+    }
+    Ok(true)
+}
+
+fn check_gateway_adapter(registry: &Value, version: &str) -> Result<()> {
+    let plugin = registry["plugins"]
+        .as_array()
+        .and_then(|plugins| plugins.iter().find(|p| p["id"] == "moon"))
+        .context("the Gateway has no active Moon registration")?;
+    ensure!(
+        plugin["version"].as_str() == Some(version)
+            && plugin.pointer("/runtime/state").and_then(Value::as_str) == Some("active"),
+        "the Gateway has not activated the expected Moon adapter"
+    );
+    Ok(())
 }
 
 fn allowed_moon_config_keys() -> &'static [&'static str] {
@@ -821,6 +942,7 @@ pub trait OpenClawControl {
     fn version(&self) -> Result<String>;
     fn stop(&self) -> Result<()>;
     fn start(&self) -> Result<()>;
+    fn verify_slots(&self, snapshot: &MoonIntegrationSnapshot) -> Result<()>;
     fn validate(&self, expected_version: &str, snapshot: &MoonIntegrationSnapshot) -> Result<()>;
     fn wait_ready(&self, timeout: Duration) -> Result<()>;
 }
@@ -871,6 +993,23 @@ impl SystemOpenClaw {
             message: "openclaw executable is not available on PATH".to_owned(),
         })?;
         Ok(Self { executable })
+    }
+
+    fn gateway_report(&self, method: &str) -> Result<Value> {
+        let args = ["gateway", "call", method, "--params", "{}", "--json"];
+        let response = run_output_bounded(
+            &self.executable,
+            &args,
+            MAX_CONFIG_BYTES as usize,
+            Duration::from_secs(30),
+        )
+        .map_err(|_| anyhow::anyhow!("could not inspect the running OpenClaw Gateway"))?;
+        ensure!(
+            response.status.success(),
+            "could not inspect the running OpenClaw Gateway"
+        );
+        serde_json::from_slice(&response.stdout)
+            .map_err(|_| anyhow::anyhow!("invalid OpenClaw Gateway report"))
     }
 
     fn run(&self, args: &[&str]) -> Result<Output> {
@@ -982,6 +1121,13 @@ impl OpenClawControl for SystemOpenClaw {
         Ok(())
     }
 
+    fn verify_slots(&self, snapshot: &MoonIntegrationSnapshot) -> Result<()> {
+        // config.get can contain unrelated operator metadata. Never pass this
+        // command's stdout/stderr through the normal command error formatter.
+        let report = self.gateway_report("config.get")?;
+        check_gateway_slots(&report, snapshot)
+    }
+
     fn validate(&self, expected_version: &str, snapshot: &MoonIntegrationSnapshot) -> Result<()> {
         self.run(&["config", "validate"])?;
         self.run(&["plugins", "doctor"])?;
@@ -1029,11 +1175,7 @@ impl OpenClawControl for SystemOpenClaw {
                 .is_none_or(Vec::is_empty),
             "Moon plugin inspection reported diagnostics"
         );
-        ensure!(
-            snapshot.context_engine_slot.as_deref() == Some("moon")
-                && snapshot.memory_slot.as_deref() == Some("none"),
-            "OpenClaw slots are not contextEngine=moon and memory=none"
-        );
+        self.verify_slots(snapshot)?;
         if let Some(home) = snapshot.moon_home.as_deref() {
             let expected_root = fs::canonicalize(home.join("openclaw-plugin"))?;
             let loaded_root = value
@@ -1045,6 +1187,18 @@ impl OpenClawControl for SystemOpenClaw {
                 fs::canonicalize(loaded_root)? == expected_root,
                 "OpenClaw loaded Moon from an unexpected directory"
             );
+            let manifest: Value = serde_json::from_slice(&read_bounded_file(
+                &expected_root.join("openclaw.plugin.json"),
+                MAX_CONFIG_BYTES,
+            )?)
+            .context("invalid installed Moon plugin manifest")?;
+            if check_vault_tools(
+                &manifest,
+                &value,
+                snapshot.context_engine_slot.as_deref() != Some("moon"),
+            )? {
+                check_gateway_adapter(&self.gateway_report("plugins.list")?, expected_version)?;
+            }
         }
         Ok(())
     }
@@ -1082,7 +1236,11 @@ pub fn plan_update(context: &ApplyContext, release: &VerifiedRelease) -> Result<
             format!("downgrade from {from} to {to} requires --allow-downgrade"),
         );
     }
-    let schema = read_database_schema(&context.home.join("state/moon.sqlite"), context.dimensions)?;
+    let schema = if bridge::uses_prior_reader(context) {
+        Some(healthy_runtime(context)?.schema_version)
+    } else {
+        read_database_schema(&context.home.join("state/moon.sqlite"), context.dimensions)?
+    };
     if schema.is_some_and(|schema| {
         schema < asset.bundle.database_schema_min || schema > asset.bundle.database_schema_max
     }) {
@@ -1214,11 +1372,10 @@ fn validate_openclaw_snapshot(context: &ApplyContext) -> Result<()> {
         context.openclaw.plugin_enabled == Some(true),
         "Moon plugin is not enabled in OpenClaw"
     );
-    ensure!(
-        context.openclaw.context_engine_slot.as_deref() == Some("moon")
-            && context.openclaw.memory_slot.as_deref() == Some("none"),
-        "OpenClaw slots must be contextEngine=moon and memory=none"
-    );
+    validate_slot_policy(
+        context.openclaw.context_engine_slot.as_deref(),
+        context.openclaw.memory_slot.as_deref(),
+    )?;
     let configured_home = context
         .openclaw
         .moon_home
@@ -1290,6 +1447,7 @@ fn apply_update_inner(
             warnings: duplicate_warnings(context),
         });
     }
+    openclaw.verify_slots(&context.openclaw)?;
     let asset = release.asset_for_current_target()?;
 
     let mut lock = UpdateLock::acquire(&context.home)?;
@@ -1824,17 +1982,69 @@ fn recover_incomplete_update(context: &ApplyContext, openclaw: &dyn OpenClawCont
 // asking the old Store implementation to open or migrate it. No content or
 // provider diagnostics enter this checkpoint: only identifiers and row hashes.
 const LEARNING_JOB_TABLES: &[(&str, &str, &str)] = &[
-    ("learning_runs", "run_id", "prepared"),
-    ("source_learning_jobs", "job_id", "leased"),
-    ("topic_jobs", "job_id", "leased"),
+    ("weekly_attempts", "status='leased'", "lease_until_ms"),
+    ("learning_runs", "status='prepared'", "lease_until_ms"),
+    ("source_learning_jobs", "status='leased'", "lease_until_ms"),
+    ("topic_jobs", "status='leased'", "lease_until_ms"),
+    ("l1_intake_jobs", "status='leased'", "available_at_ms"),
+    (
+        "relationship_jobs",
+        "lease_token IS NOT NULL",
+        "available_at_ms",
+    ),
+    (
+        "knowledge_review_attempts",
+        "status='leased'",
+        "lease_until_ms",
+    ),
 ];
 
 // Supporting ledgers/dependencies are part of recoverable jobs too: preserving
 // a proposal while losing its dependency snapshot would not preserve its work.
 const LEARNING_CHECKPOINT_TABLES: &[(&str, &str)] = &[
+    ("weekly_occurrences", "occurrence"),
+    ("weekly_batches", "CAST(id AS TEXT)"),
+    ("weekly_batch_sources", "json_array(batch_id,source_id)"),
+    ("weekly_batch_documents", "json_array(batch_id,document_id)"),
+    ("weekly_attempts", "token"),
+    ("weekly_slots", "json_array(occurrence,batch_id)"),
+    ("weekly_seen", "CAST(document_id AS TEXT)"),
+    ("weekly_topic_sizes", "CAST(document_id AS TEXT)"),
+    ("weekly_category_sizes", "json_array(category_id,revision)"),
+    ("weekly_categories", "id"),
+    (
+        "weekly_category_revisions",
+        "json_array(category_id,revision)",
+    ),
+    (
+        "weekly_category_members",
+        "json_array(category_id,revision,document_id)",
+    ),
+    (
+        "weekly_category_origins",
+        "json_array(category_id,revision,source_id)",
+    ),
+    ("weekly_category_redirects", "json_array(old_id,new_id)"),
+    ("weekly_topic_revisions", "revision_id"),
+    ("vault_relationships", "json_array(from_id,to_id)"),
+    ("relationship_jobs", "CAST(id AS TEXT)"),
+    ("relationship_discovery", "CAST(singleton AS TEXT)"),
+    (
+        "relationship_discovery_windows",
+        "CAST(document_id AS TEXT)",
+    ),
+    ("relationship_nights", "occurrence"),
+    ("relationship_night_jobs", "json_array(occurrence,job_id)"),
+    ("relationship_receipts", "json_array(job_id,lease_token)"),
+    ("knowledge_review_jobs", "job_id"),
+    ("knowledge_review_attempts", "json_array(job_id,occurrence)"),
     ("privacy_revision", "CAST(id AS TEXT)"),
     ("master_discord_principals", "principal"),
     ("learning_runs", "run_id"),
+    ("l1_intake_jobs", "CAST(evidence_id AS TEXT)"),
+    ("vault_explicit_intake", "CAST(evidence_id AS TEXT)"),
+    ("vault_write_receipts", "CAST(evidence_id AS TEXT)"),
+    ("vault_write_revisions", "CAST(document_id AS TEXT)"),
     ("source_learning_jobs", "job_id"),
     ("topic_jobs", "job_id"),
     (
@@ -1902,13 +2112,13 @@ fn has_table(connection: &rusqlite::Connection, name: &str) -> Result<bool> {
 fn ensure_learning_quiescent(database: &Path) -> Result<()> {
     let connection = learning_connection(database)?;
     let now = chrono::Utc::now().timestamp_millis();
-    for (table, _, status) in LEARNING_JOB_TABLES {
+    for (table, leased, expiry) in LEARNING_JOB_TABLES {
         if !has_table(&connection, table)? {
             continue;
         }
         let active: bool = connection.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE status=?1 AND lease_until_ms>?2)"),
-            rusqlite::params![status, now],
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE {leased} AND {expiry}>?1)"),
+            [now],
             |row| row.get(0),
         )?;
         if active {
@@ -2039,6 +2249,9 @@ fn verify_learning_jobs(database: &Path, previous: &LearningSnapshot) -> Result<
 
 fn healthy_runtime(context: &ApplyContext) -> Result<crate::model::HealthReport> {
     let database = context.home.join("state/moon.sqlite");
+    if bridge::uses_prior_reader(context) {
+        return bridge::prior_health(context, &database);
+    }
     let store = crate::Store::open_existing(&database, context.dimensions).map_err(|error| {
         UpdateFailure {
             code: "unhealthy_runtime",
@@ -2283,15 +2496,19 @@ fn create_rollback_bundle(
     create_private_dir_all(&backup)?;
     let database = context.home.join("state/moon.sqlite");
     let jobs = learning_snapshot(&database, None)?;
-    let store = crate::Store::open_existing(&database, context.dimensions)?;
-    store.backup_to(&backup.join("moon.sqlite"))?;
+    if bridge::uses_prior_reader(context) {
+        bridge::prior_backup(context, &database, &backup)?;
+    } else {
+        let store = crate::Store::open_existing(&database, context.dimensions)?;
+        store.backup_to(&backup.join("moon.sqlite"))?;
+        store.export_memories(&backup.join("memory-export.md"))?;
+    }
     verify_learning_jobs(&backup.join("moon.sqlite"), &jobs)?;
     write_new_file(
         &backup.join("learning-jobs.json"),
         &serde_json::to_vec(&jobs)?,
         0o600,
     )?;
-    store.export_memories(&backup.join("memory-export.md"))?;
     write_new_file(
         &backup.join("health.json"),
         &serde_json::to_vec(health)?,
@@ -2350,8 +2567,11 @@ fn create_rollback_bundle(
         &serde_json::to_vec(&hashes)?,
         0o600,
     )?;
-    let verified =
-        crate::Store::open_existing(backup.join("moon.sqlite"), context.dimensions)?.health()?;
+    let verified = if bridge::uses_prior_reader(context) {
+        bridge::prior_health(context, &backup.join("moon.sqlite"))?
+    } else {
+        crate::Store::open_existing(backup.join("moon.sqlite"), context.dimensions)?.health()?
+    };
     ensure!(verified.ok, "rollback database verification failed");
     Ok(backup)
 }
@@ -2872,6 +3092,43 @@ fn run_local_canary(context: &ApplyContext) -> Result<()> {
         .to_string_lossy()
         .into_owned();
     let dimensions = context.dimensions.to_string();
+    if context.openclaw.context_engine_slot.as_deref() != Some("moon") {
+        let manifest: Value = serde_json::from_slice(&read_bounded_file(
+            &context.home.join("openclaw-plugin/openclaw.plugin.json"),
+            MAX_CONFIG_BYTES,
+        )?)?;
+        if manifest
+            .pointer("/contracts/tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| tools.iter().any(|t| t == "moon_read"))
+        {
+            // Exercise the public SQL visibility/read path without model downloads
+            // or putting synthetic records in the operator's migrated vault.
+            let absent = format!("moon:pub:{:032x}:{:064x}", 0, 0);
+            let result = run_bounded(
+                &binary,
+                &[
+                    "--home",
+                    &home,
+                    "--database",
+                    &database,
+                    "--dimensions",
+                    &dimensions,
+                    "--json",
+                    "vault",
+                    "read",
+                    "--reference",
+                    &absent,
+                ],
+                4096,
+            )?;
+            ensure!(
+                serde_json::from_slice::<Value>(&result)? == serde_json::json!({"record": null}),
+                "vault exact-read canary returned an unexpected record"
+            );
+            return Ok(());
+        }
+    }
     run_bounded(
         &binary,
         &[
@@ -3790,7 +4047,7 @@ mod tests {
             adapter_version: "2.2.0".to_owned(),
             skill_version: "2.2.0".to_owned(),
             database_schema_min: 7,
-            database_schema_max: 21,
+            database_schema_max: crate::store::SCHEMA_VERSION,
             openclaw_min_version: "2026.7.1".to_owned(),
             rollback: RollbackCompatibility {
                 previous_release_supported: true,
@@ -4099,6 +4356,18 @@ printf '%s\n' '{"action":"stop","ok":true}'
             Ok(())
         }
 
+        fn verify_slots(&self, snapshot: &MoonIntegrationSnapshot) -> Result<()> {
+            let path = snapshot
+                .config_path
+                .as_deref()
+                .context("missing fixture profile")?;
+            let config: Value = serde_json::from_slice(&fs::read(path)?)?;
+            check_gateway_slots(
+                &serde_json::json!({"valid":true,"path":path,"config":config}),
+                snapshot,
+            )
+        }
+
         fn validate(
             &self,
             expected_version: &str,
@@ -4129,10 +4398,7 @@ printf '%s\n' '{"action":"stop","ok":true}'
                     "injected failure after acknowledging learning work",
                 );
             }
-            ensure!(
-                snapshot.context_engine_slot.as_deref() == Some("moon"),
-                "wrong context slot"
-            );
+            self.verify_slots(snapshot)?;
             let mut failures = self.validation_failures.lock().unwrap();
             if *failures > 0 {
                 *failures -= 1;
@@ -4208,7 +4474,7 @@ if [ -z "$version_arg" ] && [ -z "$database_arg" ]; then exit 91; fi
             r#"#!/bin/sh
 for value in "$@"; do
   if [ "$value" = health ]; then
-    printf '%s\n' '{"ok":true,"schema_version":21,"failed_embeddings":0,"dead_embeddings":0}'
+    printf '%s\n' '{"ok":true,"schema_version":__FIXTURE_SCHEMA__,"failed_embeddings":0,"dead_embeddings":0}'
     exit 0
   fi
 done
@@ -4217,7 +4483,10 @@ done
         );
         fs::write(
             home.join("bin/moon"),
-            require_explicit_database(&old_script),
+            require_explicit_database(&old_script.replace(
+                "__FIXTURE_SCHEMA__",
+                &crate::store::SCHEMA_VERSION.to_string(),
+            )),
         )
         .expect("old binary");
         set_mode(&home.join("bin/moon"), 0o755).expect("mode");
@@ -4299,8 +4568,9 @@ done
             ""
         };
         let script = format!(
-            "#!/bin/sh\nfor value in \"$@\"; do\n  if [ \"$value\" = \"--version\" ]; then\n    printf '%s\\n' '{{\"ok\":true,\"name\":\"moon\",\"version\":\"2.2.0\",\"git_commit\":\"{commit}\",\"git_dirty\":false,\"build_target\":\"{}\",\"build_profile\":\"release\",\"executable\":\"fixture\",\"canonical_executable\":\"fixture\",\"canonical\":true,\"bundle_format\":1}}'\n    exit 0\n  fi\n{migration_failure}done\n{migration_exit}for value in \"$@\"; do\n{candidate_failure}  if [ \"$value\" = \"health\" ]; then printf '%s\\n' '{{\"ok\":true,\"schema_version\":21,\"failed_embeddings\":0,\"dead_embeddings\":0}}'; exit 0; fi\n  if [ \"$value\" = \"search\" ]; then printf '%s\\n' '[{{\"content\":\"Moon isolated update canary\"}}]'; exit 0; fi\ndone\nprintf '%s\\n' '{{\"ok\":true}}'\n",
-            current_target()
+            "#!/bin/sh\nfor value in \"$@\"; do\n  if [ \"$value\" = \"--version\" ]; then\n    printf '%s\\n' '{{\"ok\":true,\"name\":\"moon\",\"version\":\"2.2.0\",\"git_commit\":\"{commit}\",\"git_dirty\":false,\"build_target\":\"{}\",\"build_profile\":\"release\",\"executable\":\"fixture\",\"canonical_executable\":\"fixture\",\"canonical\":true,\"bundle_format\":1}}'\n    exit 0\n  fi\n{migration_failure}done\n{migration_exit}for value in \"$@\"; do\n{candidate_failure}  if [ \"$value\" = \"health\" ]; then printf '%s\\n' '{{\"ok\":true,\"schema_version\":{schema},\"failed_embeddings\":0,\"dead_embeddings\":0}}'; exit 0; fi\n  if [ \"$value\" = \"search\" ]; then printf '%s\\n' '[{{\"content\":\"Moon isolated update canary\"}}]'; exit 0; fi\ndone\nprintf '%s\\n' '{{\"ok\":true}}'\n",
+            current_target(),
+            schema = crate::store::SCHEMA_VERSION
         );
         let script = require_explicit_database(&script).into_bytes();
         let payload = BTreeMap::from([
@@ -4354,7 +4624,7 @@ done
             adapter_version: "2.2.0".to_owned(),
             skill_version: "2.2.0".to_owned(),
             database_schema_min: 7,
-            database_schema_max: 21,
+            database_schema_max: crate::store::SCHEMA_VERSION,
             openclaw_min_version: "2026.7.1".to_owned(),
             rollback: RollbackCompatibility {
                 previous_release_supported: true,
@@ -4477,6 +4747,94 @@ done
     }
 
     #[test]
+    fn signed_updates_preserve_builtin_engine_and_memory_selection() {
+        let profiles = [
+            serde_json::json!({"contextEngine":"legacy","memory":"memory-core"}),
+            serde_json::json!({"memory":"custom-memory"}),
+            serde_json::json!({"contextEngine":"legacy","memory":"none"}),
+            serde_json::Value::Null,
+        ];
+        for slots in profiles {
+            for rollback in [false, true] {
+                let mut f = transaction_fixture();
+                let path = f.context.openclaw.config_path.clone().unwrap();
+                let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                if slots.is_null() {
+                    config["plugins"].as_object_mut().unwrap().remove("slots");
+                } else {
+                    config["plugins"]["slots"] = slots.clone();
+                }
+                let original = serde_json::to_vec_pretty(&config).unwrap();
+                fs::write(&path, &original).unwrap();
+                f.context.openclaw = inspect_openclaw_config_at(Some(&path)).unwrap();
+                let control = MockOpenClaw {
+                    validation_failures: Mutex::new(usize::from(rollback)),
+                    ..Default::default()
+                };
+                let outcome = apply_update(&f.context, &f.release, &f.archive, &control);
+                if rollback {
+                    assert_eq!(
+                        error_code(&outcome.unwrap_err()),
+                        Some("rollback_completed")
+                    );
+                    assert_eq!(
+                        fs::canonicalize(f.context.home.join("current")).unwrap(),
+                        fs::canonicalize(f.context.home.join("releases/2.1.0")).unwrap()
+                    );
+                } else {
+                    let ok = outcome.unwrap();
+                    assert_eq!(ok.verified_key_ids, ["test-release-key"]);
+                    let safe =
+                        fs::read(ok.rollback_bundle.unwrap().join("openclaw-moon.json")).unwrap();
+                    assert!(!String::from_utf8_lossy(&safe).contains("must-never-be-backed-up"));
+                    let saved: MoonIntegrationSnapshot = serde_json::from_slice(&safe).unwrap();
+                    assert_eq!(saved, f.context.openclaw);
+                }
+                assert_eq!(fs::read(&path).unwrap(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn slot_verification_rejects_drift_and_vault_hooks_without_disclosing_config() {
+        let mut snapshot = empty_snapshot(None);
+        let report = |slots: Value| {
+            serde_json::json!({"valid":true,"config":{"plugins":{"slots":slots},
+            "credentials":"sensitive_unrelated_marker"},"configRevisionHash":"v1","appliedConfigHash":"v1"})
+        };
+        let mut current =
+            report(serde_json::json!({"contextEngine":"legacy","memory":"memory-core"}));
+        check_gateway_slots(&current, &snapshot).unwrap();
+        current["appliedConfigHash"] = serde_json::json!("v0");
+        assert!(check_gateway_slots(&current, &snapshot).is_err());
+        snapshot.memory_slot = Some("none".into());
+        for bad in [
+            serde_json::json!({"contextEngine":"legacy","memory":"memory-core"}),
+            serde_json::json!({"contextEngine":"moon","memory":"none"}),
+            serde_json::json!({"contextEngine":[],"memory":"none"}),
+        ] {
+            let e = check_gateway_slots(&report(bad), &snapshot).unwrap_err();
+            assert!(!e.to_string().contains("sensitive_unrelated_marker"));
+        }
+        assert!(validate_slot_policy(Some("moon"), Some("memory-core")).is_err());
+        assert!(validate_slot_policy(Some("moon"), Some("none")).is_ok());
+        let manifest = serde_json::json!({"contracts":{"tools":["moon_search","moon_read"]}});
+        let mut inspection = serde_json::json!({"plugin":{"toolNames":["moon_search","moon_read"],"hookNames":[],"hookCount":0}});
+        assert!(check_vault_tools(&manifest, &inspection, true).unwrap());
+        inspection["plugin"]["hookCount"] = serde_json::json!(1);
+        assert!(check_vault_tools(&manifest, &inspection, true).is_err());
+        assert!(check_vault_tools(&manifest, &inspection, false).unwrap());
+        inspection["plugin"]["toolNames"] = serde_json::json!(["moon_search"]);
+        assert!(check_vault_tools(&manifest, &inspection, false).is_err());
+        let live = serde_json::json!({"plugins":[{"id":"moon","version":"2.9.5","runtime":{"state":"active"}}]});
+        check_gateway_adapter(&live, "2.9.5").unwrap();
+        assert!(check_gateway_adapter(&live, "2.9.4").is_err());
+        let offline = serde_json::json!({"plugins":[{"id":"moon","version":"2.9.5","runtime":{"state":"unloaded","error":"sensitive_unrelated_marker"}}]});
+        let e = check_gateway_adapter(&offline, "2.9.5").unwrap_err();
+        assert!(!e.to_string().contains("sensitive_unrelated_marker"));
+    }
+
+    #[test]
     fn isolated_transaction_switches_complete_bundle_and_retains_rollback() {
         let fixture = transaction_fixture();
         let openclaw = MockOpenClaw::default();
@@ -4491,7 +4849,7 @@ done
         assert!(result.ok && result.changed && result.gateway_reachable);
         assert_eq!(result.from_version, "2.1.0");
         assert_eq!(result.to_version, "2.2.0");
-        assert_eq!(result.schema_after, Some(21));
+        assert_eq!(result.schema_after, Some(crate::store::SCHEMA_VERSION));
         assert_eq!(result.verified_key_ids, ["test-release-key"]);
         assert!(fixture.context.home.join("current").is_symlink());
         assert!(fixture.context.home.join("bin/moon").is_symlink());
@@ -5190,13 +5548,38 @@ done
 
     #[test]
     fn all_learning_leases_block_preflight_and_recovery_without_clobbering_jobs() {
-        for (table, key, leased_status) in LEARNING_JOB_TABLES {
+        for (table, _, expiry) in LEARNING_JOB_TABLES {
             let (fixture, path, journal) = dead_interrupted_fixture();
             seed_review_jobs(&fixture);
             let database = fixture.context.home.join("state/moon.sqlite");
             let connection = rusqlite::Connection::open(&database).unwrap();
             let now = chrono::Utc::now().timestamp_millis();
             match *table {
+                "l1_intake_jobs" => {
+                    let mut store = crate::Store::open(&database, 64).unwrap();
+                    let key = "e".repeat(64);
+                    let owners = vec!["discord:10000000000000001".to_string()];
+                    let session = "synthetic-leased-l1";
+                    store
+                        .bind_turn_owners(&key, &owners, &owners[0], &owners)
+                        .unwrap();
+                    let scope = store.admitted_memory_scope(&key, session).unwrap();
+                    store
+                        .record_turn_intake(
+                            crate::EvidenceInput {
+                                session_id: session.into(),
+                                scope,
+                                title: None,
+                                content: "User:\nThe fixture label is silver.".into(),
+                                completed_at_ms: 1,
+                                metadata_json: "{}".into(),
+                            },
+                            Some(&key),
+                            crate::memory::IntakeMode::QueueL1,
+                        )
+                        .unwrap();
+                    store.l1_prepare(Some(session), 60000).unwrap();
+                }
                 "source_learning_jobs" => {
                     crate::Store::open(&database, 64)
                         .unwrap()
@@ -5221,9 +5604,45 @@ done
                         })
                         .unwrap();
                 }
-                _ => {
-                    connection.execute(&format!("UPDATE {table} SET status=?1,lease_until_ms=?2 WHERE {key}=(SELECT {key} FROM {table} ORDER BY {key} LIMIT 1)"), rusqlite::params![leased_status, now+60000]).unwrap();
+                "learning_runs" => {
+                    connection.execute("UPDATE learning_runs SET status='prepared',lease_until_ms=?1 WHERE run_id='fixture-run'", [now+60000]).unwrap();
                 }
+                "relationship_jobs" => {
+                    let mut store = crate::Store::open(&database, 64).unwrap();
+                    let actor = "discord:10000000000000001";
+                    for text in [
+                        "The silversmith uses nickel.",
+                        "The silversmith uses copper.",
+                    ] {
+                        store.publish_memory(actor, "fact", text, None).unwrap();
+                    }
+                    let result = crate::relationships::review::prepare(
+                        &mut store, "l1", 1, None, 60000, None, false,
+                    )
+                    .unwrap();
+                    assert_eq!(result["status"], "prepared");
+                }
+                "weekly_attempts" => {
+                    let mut store = crate::Store::open(&database, 64).unwrap();
+                    store
+                        .publish_memory(
+                            "discord:10000000000000001",
+                            "fact",
+                            "The weekly fixture uses an amber seal.",
+                            None,
+                        )
+                        .unwrap();
+                    let cutoff = crate::store::now_ms();
+                    let date = chrono::Utc::now().date_naive().to_string();
+                    let claimed =
+                        crate::weekly::prepare(&mut store, &date, cutoff, 8, 4, 8, 60000).unwrap();
+                    assert_eq!(claimed["status"], "prepared");
+                }
+                "knowledge_review_attempts" => {
+                    connection.execute("INSERT INTO knowledge_review_jobs(job_id,source_job,created_at_ms) SELECT job_id,job_id,1 FROM source_learning_jobs WHERE status='review' LIMIT 1",[]).unwrap();
+                    connection.execute("INSERT INTO knowledge_review_attempts(job_id,occurrence,lease_token,lease_until_ms,packet_hash,status) SELECT job_id,'2026-10-04','fixture',?1,'fixture','leased' FROM knowledge_review_jobs",[now+60000]).unwrap();
+                }
+                _ => unreachable!("unhandled learning lease"),
             }
             let before = learning_snapshot(&database, None).unwrap();
             let openclaw = MockOpenClaw::default();
@@ -5247,9 +5666,7 @@ done
             );
             connection
                 .execute(
-                    &format!(
-                        "UPDATE {table} SET lease_until_ms=0 WHERE lease_until_ms IS NOT NULL"
-                    ),
+                    &format!("UPDATE {table} SET {expiry}=0 WHERE {expiry} IS NOT NULL"),
                     [],
                 )
                 .unwrap();
@@ -5531,6 +5948,10 @@ done
         let connection = rusqlite::Connection::open(&database).unwrap();
         connection
             .execute_batch(concat!(
+                concat!(
+                    include_str!("../tests/fixtures/pre_weekly_schema.sql"),
+                    include_str!("../tests/fixtures/pre_relationship_schema.sql")
+                ),
                 include_str!("../tests/fixtures/pre_speaker_schema.sql"),
                 include_str!("../tests/fixtures/pre_audience_schema.sql")
             ))
@@ -5992,6 +6413,9 @@ done
             }
             fn start(&self) -> Result<()> {
                 self.inner.start()
+            }
+            fn verify_slots(&self, s: &MoonIntegrationSnapshot) -> Result<()> {
+                self.inner.verify_slots(s)
             }
             fn validate(&self, v: &str, s: &MoonIntegrationSnapshot) -> Result<()> {
                 self.inner.validate(v, s)

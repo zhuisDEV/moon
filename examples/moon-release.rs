@@ -76,6 +76,22 @@ enum ReleaseCommand {
     Manifest(ManifestArgs),
     /// Verify a canonical manifest using Moon's embedded production trust roots.
     Verify(VerifyArgs),
+    /// Plan the one-time signed upgrade from the 2.9.5 built-in-engine profile.
+    VaultBridge {
+        #[arg(long)]
+        home: PathBuf,
+        #[arg(long, default_value_t = 384)]
+        dimensions: usize,
+        /// Directory holding the production-signed 2.9.5 manifest and signature.
+        #[arg(long)]
+        installed: PathBuf,
+        /// Directory holding the signed candidate manifest, signature and platform archive.
+        #[arg(long)]
+        candidate: PathBuf,
+        /// Apply the verified plan or recover its interrupted transaction.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Generate one Ed25519 release key directly inside a macOS keychain.
     #[cfg(target_os = "macos")]
     Keygen(KeygenArgs),
@@ -111,7 +127,7 @@ struct BundleArgs {
     /// Database schema produced by this release after migration.
     #[arg(long)]
     database_schema_max: i64,
-    #[arg(long, default_value = "2026.9.2")]
+    #[arg(long, default_value = "2026.12.7")]
     openclaw_min_version: String,
     /// Permit development fixtures from dirty or unverifiable source state.
     #[arg(long)]
@@ -190,6 +206,18 @@ fn run(cli: Cli) -> Result<()> {
         ReleaseCommand::Bundle(args) => build_bundle(args),
         ReleaseCommand::Manifest(args) => build_manifest(args),
         ReleaseCommand::Verify(args) => verify_manifest(args),
+        ReleaseCommand::VaultBridge {
+            home,
+            dimensions,
+            installed,
+            candidate,
+            apply,
+        } => {
+            let result =
+                moon::update::bridge::run(&home, dimensions, &installed, &candidate, apply)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            Ok(())
+        }
         #[cfg(target_os = "macos")]
         ReleaseCommand::Keygen(args) => generate_key(args),
         ReleaseCommand::Sign(args) => sign_manifest(args),
@@ -1109,7 +1137,7 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some(args.openclaw_min_version.as_str())
         );
-        assert_eq!(args.openclaw_min_version, "2026.9.2");
+        assert_eq!(args.openclaw_min_version, "2026.12.7");
     }
 
     #[test]
