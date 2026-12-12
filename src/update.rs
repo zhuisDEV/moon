@@ -4921,19 +4921,17 @@ done
         const READY: &str = r#"{"action":"start","ok":true,"result":"already-running"}"#;
 
         fn scripted_gateway(dir: &Path, replies: &[(&str, i32, &str)]) -> SystemOpenClaw {
-            let mut script = String::from(
-                "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\n\
-             call=$(awk 'END {print NR}' \"$0.calls\")\ncase \"$call:$*\" in\n",
-            );
-            for (index, (command, exit_code, json)) in replies.iter().enumerate() {
-                script.push_str(&format!(
-                    "\"{}:{command}\")\ncat <<'JSON'\n{json}\nJSON\nexit {exit_code} ;;\n",
-                    index + 1
-                ));
-            }
-            script.push_str("*) echo 'unexpected gateway command' >&2; exit 99 ;;\nesac\n");
+            // Launch an existing executable. Parallel tests that fork while a
+            // script is being written can briefly inherit its writable handle.
             let executable = dir.join("openclaw");
-            write_new_file(&executable, script.as_bytes(), 0o700).unwrap();
+            let script =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scripted-gateway.sh");
+            std::os::unix::fs::symlink(script, &executable).unwrap();
+            for (index, (command, exit_code, json)) in replies.iter().enumerate() {
+                let reply = format!("{command}\n{exit_code}\n{json}\n");
+                let path = dir.join(format!("openclaw.{}", index + 1));
+                write_new_file(&path, reply.as_bytes(), 0o600).unwrap();
+            }
             SystemOpenClaw { executable }
         }
 
@@ -5032,9 +5030,15 @@ done
             ] {
                 let temp = tempfile::tempdir().unwrap();
                 let gateway = scripted_gateway(temp.path(), &replies);
-                gateway
+                let error = gateway
                     .start()
                     .expect_err("readiness was never confirmed for the original process");
+                let expected = if replies.last().unwrap().0 == START {
+                    "plugin_validation_failed"
+                } else {
+                    "gateway_unreachable"
+                };
+                assert_eq!(error_code(&error), Some(expected), "{error:#}");
                 let calls = fs::read_to_string(temp.path().join("openclaw.calls")).unwrap();
                 assert!(calls.lines().eq(replies.iter().map(|(args, _, _)| *args)));
             }
