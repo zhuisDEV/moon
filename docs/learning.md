@@ -1,5 +1,164 @@
 # Session learning and reviewed source claims
 
+## Automatic learning and graph maintenance
+
+In the 2.10.0 candidate the OpenClaw adapter runs one worker for the vault. It
+wakes at startup and once a minute, skips overlapping runs and resumes leased
+work in SQLite after a restart. The CLI alone starts no service.
+
+### Prepare a rehearsal
+
+Run `cargo build --locked` from this checkout and use the matching development
+plugin. This example creates a new temporary database and a configuration. It
+makes no model calls.
+
+```sh
+vault_home="$(mktemp -d)"
+vault_moon="$PWD/target/debug/moon"
+rehearse_moon() {
+  "$vault_moon" --home "$vault_home" --database "$vault_home/state/moon.sqlite" --json "$@"
+}
+rehearse_moon init
+rehearse_moon config init --automatic --auto-process-scope project:survey
+rehearse_moon config validate
+rehearse_moon learning status
+rehearse_moon learning weekly-status
+```
+
+Omit `--auto-process-scope` for chat and graph maintenance alone. The flag can
+be repeated for up to 16 distinct, exact source and topic scopes. It includes
+eligible work already queued. Wildcards are rejected. Plain `config init` keeps
+nightly and weekly review off. Neither form overwrites an existing file. For an
+existing rehearsal home edit `moon.toml` in place, set `enabled = true` in each
+of `[learning.l1]`, `[learning.l2]` and `[learning.weekly]`. Set
+`require_link_review = true` in `[learning.l1]` to match the automatic preset.
+Include all four [daily limits](#daily-model-reservations) to enable the same
+attempt allowances and reduce speculative link comparisons. Omitting the section
+keeps the older discovery policy and leaves daily attempts uncapped. Add
+`auto_process_scopes = ["project:survey"]` under `[learning]` only if
+authorised. Validate the resulting configuration.
+
+Check route access, costs and data permissions **before** starting the worker.
+The preset requests `openai/gpt-6-astra` with low effort for L1 and xhigh for
+L2. Model calls can incur charges. A configured fallback can use a different
+provider. Set the plugin's `moonPath` and `moonHome` to the absolute paths above
+and `learningEnabled` to `true` in an isolated profile.
+
+| Desired behaviour                                           | Profile settings                                                                                                                                                                                                      |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Learn accepted turns and recall automatically               | Select Moon's context engine, permit conversation access and prompt injection and leave `automaticRecall` on.                                                                                                         |
+| Learn accepted turns and look up knowledge on demand        | Use the same Moon engine and grants with `automaticRecall: false`. This skips the recall planner and selector. Audience checks and intake still run.                                                                  |
+| Maintain the existing vault with OpenClaw's built-in engine | Keep `legacy` selected. Public tools, verified explicit writes, queued L1 work, links, source and topic processing and weekly review are available. New automatic turn intake and session L2 require the Moon engine. |
+
+For the verified Discord route use the
+[engine and hook settings](openclaw-canary.md#native-recall-compatibility) and
+[audience rules](memory-privacy.md), including disabling native memory for
+private DM recall. A transcript cannot reconstruct who could read a past turn.
+Only the verified accepted turn can supply the original audience. Assistant
+delivery has a separate check.
+
+In a personal dashboard session with the Moon engine and the memory slot set to
+`none`, the installed Gateway may omit the current prompt fields. Moon can
+verify the exact active event against its registered human creator and sender.
+Only the accepted user's words can enter that person's private queue. The reply
+still has public-only recall. Incognito, shared-login, partial and mismatched
+receipts cannot use this path.
+[Run the bilingual graph pilot](vault-field-pilot.md#bilingual-graph-pilot)
+
+### What runs automatically
+
+1. An eligible accepted turn queues L1 extraction with its evidence. A pass can
+   recover up to four L1 jobs. Explicit saves and corrections have their own
+   receipts and bypass extraction.
+2. For enrolled source and topic queues the worker attempts one queue per pass,
+   rotating between scopes and job types. A [source import](source-storage.md)
+   still needs `--allow-learning`. A [topic definition](topics.md) still needs
+   approved inputs. New proposals go through independent nightly review of their
+   exact hash and originals. Removing a scope stops new automatic proposals.
+   Already submitted jobs retain their review permissions. An operator-only job
+   stays operator-only.
+3. New and changed records nominate [connections](vault-links.md) using terms,
+   codes, previous links and neighbouring records within the same scope. Models
+   judge the evidence. In the automatic preset, even straightforward L1
+   proposals stay out of retrieval until a separate nightly L2 reviewer accepts
+   the exact proposal against the originals. This adds a model call and uses the
+   existing nightly pair budget. Omitted `require_link_review` defaults to
+   false, preserving immediate eligibility for simple explicit links. When L1
+   and required review are on, L2 must be enabled. Unresolved accounts stay
+   separate. Corrections, expiry and withdrawals take effect at read time. A
+   [rotating audit](vault-links.md#periodic-checks-and-repairs) also checks
+   stored citations and nominates missed repairs. If an endpoint changes before
+   review completes, the current pair can return for a new judgement. A damaged
+   proposal becomes stale without blocking the rest of the queue.
+4. Nightly L2 runs from 03:00 Australia/Sydney by default. It checks complex
+   links and enrolled proposals and reconciles sessions when the Moon engine is
+   selected. [Weekly review](vault-weekly.md) runs from Sunday 04:00, grouping
+   records into categories and refining existing topics. The preset allows up to
+   eight weekly model calls. The daily limits below also apply to the automatic
+   preset.
+5. Search shows current public links automatically. Pre-reply recall can use
+   spare capacity for linked records after direct matches and requested history.
+   Neither path publishes a private record.
+
+Inspect `l1_jobs` and `relationship_jobs` in `learning status`, including
+`pending_discovery` for changes waiting to be indexed and `audit` for progress
+through stored links. Use `source learning status --scope project:survey`,
+`topic status --scope project:survey` and `learning weekly-status` to
+investigate held work. Stop the worker by setting the plugin's `learningEnabled`
+to `false`. Retained evidence and pending work stay in the vault.
+
+### Daily model reservations
+
+`config init --automatic` writes the following four independent ceilings. Older
+files and the plain starter leave this section out and keep the original worker
+behaviour. To opt in on an existing development home, specify all four integers
+in `moon.toml`. Each value accepts 0 through 10,000. A zero pauses model work in
+that class. It does not withdraw evidence or disable other classes.
+
+```toml
+[learning.daily_calls]
+intake = 64
+links = 24
+knowledge = 8
+review = 32
+```
+
+| Class       | Automatic work                                                                  |
+| ----------- | ------------------------------------------------------------------------------- |
+| `intake`    | L1 on admitted human turns                                                      |
+| `links`     | L1 relationship proposals                                                       |
+| `knowledge` | Enrolled source extraction and topic compilation                                |
+| `review`    | Session synthesis, nightly graph work, knowledge review and weekly organisation |
+
+These defaults allow at most 128 background model reservations per vault per
+calendar date in `learning.l2.timezone`. Each worker lease reserves one attempt
+in SQLite. A fallback needs another reservation. Weekly retries already require
+a new lease. A claim with no eligible work consumes nothing. A timeout, crash or
+cancellation after a successful claim leaves its reservation spent. The existing
+occurrence, retry and weekly limits also apply.
+
+Run `learning status` to inspect `daily_calls` for the current date, zone,
+limits, reservations, fallback counts and remaining capacity. The `fallbacks`
+count covers extra routes within a lease and is included in `reserved`. Weekly
+retries use their own leases and count only towards `reserved`. A repeated clock
+hour shares one allowance. The day is evaluated at reservation time. An
+in-flight job can finish after midnight. Changing the timezone can change which
+date applies. A lower limit takes effect on the next claim without clearing
+reservations. The worker rechecks the local configuration and uses the lower of
+its starting limit and the current limit. A denied claim returns `daily_limit`
+without spending a job attempt. Queued work remains eligible on later polls.
+Discovery and citation checks can continue while model work waits.
+
+These limits count attempts by a matching automatic worker. They exclude
+explicit tools, manual commands, foreground replies, recall, compaction,
+embeddings and any retries internal to a provider. The same evidence can be
+eligible for both intake and later synthesis. To pause all automatic model work,
+set all four values to zero or disable the plugin worker. This does not set a
+token or billing limit. Check route and account costs separately.
+[Continuous workload and replay](vault-capacity.md)
+
+## Released session learning
+
 In Moon 2.9.5, L1 extracts small, cited memories after an eligible completed
 OpenClaw turn. L2 revisits unprocessed evidence in daily batches, compares it
 with related memories and their original evidence, and proposes confirmations,
@@ -52,9 +211,9 @@ Create and inspect a starter in an isolated home:
 
 ```bash
 learning_home="$(mktemp -d /tmp/moon-learning.XXXXXX)"
-moon --home "$learning_home" --json config init
-moon --home "$learning_home" --json config show
-moon --home "$learning_home" --json config validate
+moon --home "$learning_home" --database "$learning_home/state/moon.sqlite" --json config init
+moon --home "$learning_home" --database "$learning_home/state/moon.sqlite" --json config show
+moon --home "$learning_home" --database "$learning_home/state/moon.sqlite" --json config validate
 ```
 
 `config init` creates an owner-only file and refuses to overwrite an existing
@@ -245,6 +404,29 @@ claims and the original evidence behind those claims. Each L2 action must cite
 at least one selected record and quote exact text from its prepared snapshot. A
 quote shorter than eight characters must match the entire speaker reply, contain
 a letter or number and identify a unique passage in the original.
+
+The adapter uses `learning related --l1-session <ID> --l1-lease <TOKEN>` with
+the current worker lease, the first 1,000 Unicode characters of the admitted
+message and its exact speaker scope. Exact identifiers and shared English terms
+or Chinese bigrams help locate existing claims. With more than 512 heads, up to
+32 indexed matches can enter the bounded scan. If there is no match, a verified
+turn of at least eight characters can compare up to three permanent facts of at
+most 512 bytes from the preceding 24 hours. The response marks these as
+`recent_only`. A different identifier requires two other matching terms before
+comparison. A room number may change for a group, while a different serial
+number often identifies another device. Ordinary chat recall and unleased
+lookups receive no extra recency context.
+
+For an unambiguous single replacement, L1 can return the current fact ID, a
+self-contained verbatim replacement, confidence and importance. Moon takes the
+canonical key from that head and rechecks freshness and evidence before writing.
+The prompt offers the short form only for eligible permanent facts. When
+different kinds appear together, it lists the allowed IDs. Decisions and
+preferences use the full format. The short form cannot change temporary or
+disputed records or take part in a batch of changes. The transaction rechecks
+the head and review status after inference. A model can still misjudge subject
+identity. [Evaluation and limits](vault-judgement.md) ·
+[Delayed corrections and Astra trial](vault-history.md)
 
 A speaker can correct the subject of an earlier statement without repeating its
 value. For example, an earlier turn names a notebook label and a later turn
@@ -506,6 +688,10 @@ against their original evidence before applying them.
 
 ## Reviewed learning from captured sources
 
+This section describes the manual workflow in 2.9.5. For the development worker
+and its separate scope permissions see
+[automatic learning and graph maintenance](#automatic-learning-and-graph-maintenance).
+
 Completed-session evidence and external sources carry different authority. An
 article is not a user instruction, and a captured author's statement is not a
 verified fact merely because a model extracted it. Source learning therefore
@@ -519,8 +705,8 @@ The caller may use its configured host model to propose useful verbatim quotes.
 The optional OpenClaw `moon_source_learn` tool provides this explicit step using
 the enabled L1 route, reasoning, fallback and timeout. It requires trusted owner
 authority and an explicit configured Moon home, caps the body at 64 KiB, and
-submits review proposals only. No source timer is registered. Moon's CLI
-performs no inference and stores no provider credentials.
+submits review proposals only. Moon's CLI performs no inference and stores no
+provider credentials.
 
 `source learning submit` accepts version-1 JSON with a `claims` array. Each
 entry contains an exact `quote`, optional `start_byte`, and optional
@@ -548,10 +734,10 @@ provided to a model.
 
 The
 [source-storage workflow](source-storage.md#extract-and-review-source-claims)
-contains examples in a temporary home. Source extraction has no automatic
-service and only proposes verbatim claims. Existing L1/L2 model configuration
-continues to govern completed-session learning; the explicit source tool reuses
-L1 routing with its own fixed verbatim-extraction prompt.
+contains examples in a temporary home. Source extraction only proposes verbatim
+claims. Existing L1/L2 model configuration continues to govern completed-session
+learning; the explicit source tool reuses L1 routing with its own fixed
+verbatim-extraction prompt.
 
 The subsequent schema-11 [topic workflow](topics.md) adds revision-bound
 cross-source compilation and transitive freshness checks. It has separate jobs

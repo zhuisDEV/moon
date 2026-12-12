@@ -2,6 +2,33 @@
 
 ## 2.10.0 — unreleased vault candidate
 
+- [Automatic learning](docs/learning.md#automatic-learning-and-graph-maintenance)
+  can process verified turns and approved source and topic queues, judge links
+  and organise categories. The Moon engine can capture turns with pre-reply
+  recall disabled. With the memory slot off, personal WebChat intake verifies
+  the active event and human session creator. Reply context stays public-only.
+  New automatic configurations require independent nightly approval of L1 links.
+  Existing configurations keep their previous policy.
+- Schema 28 reserves daily model attempts across worker restarts. The automatic
+  preset protects conversation intake from graph, knowledge and review traffic.
+  Fallback calls spend separate reservations. Capped discovery favours
+  distinctive subjects and reduces speculative comparisons.
+  [Continuous workload results](docs/vault-capacity.md)
+- Schema 27 checks stored links in bounded passes and nominates repairs when
+  evidence changes. L1 now distinguishes exact identifiers, recognises shared
+  Chinese phrases and can compare recent facts across languages. See the
+  [bilingual benchmark](docs/vault-judgement.md) for model-specific results.
+- Discovery reduces repeated template work and gives stronger matches precedence
+  when records have different identifiers. A correction during review can
+  nominate the new version. Damaged proposals no longer block healthy reviews.
+  L1 offers the short replacement format only for eligible facts.
+  [History replay and Astra trial](docs/vault-history.md)
+- Schema 26 prioritises changed records, distinctive terms and reviewed
+  neighbours for graph discovery. Public search includes current links and
+  optional automatic recall can follow one hop within the original budget.
+  Public reads and fuzzy search use more selective SQLite lookups. Bounded
+  search recognises unsegmented Chinese phrases. Reviewed links can survive when
+  both records match directly.
 - Agents can search and open publications, make authenticated saves and
   corrections, follow reviewed links and browse reviewed categories with
   OpenClaw's built-in context engine. Nightly and weekly review have separate

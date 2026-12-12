@@ -455,6 +455,7 @@ fn schema_eleven_fixture(path: &Path) -> (String, Value, Value, Value) {
     connection
         .execute_batch(concat!(
             concat!(
+                include_str!("fixtures/pre_graph_schema.sql"),
                 include_str!("fixtures/pre_weekly_schema.sql"),
                 include_str!("fixtures/pre_relationship_schema.sql")
             ),

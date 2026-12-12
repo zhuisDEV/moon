@@ -9,22 +9,28 @@ installations use the [version-specific upgrade guide](updating.md).
 ## Try the 2.10.0 vault candidate
 
 From the reviewed candidate checkout, build the binary and initialise a new
-temporary vault. The export below starts with an empty public collection.
+temporary vault. Pass both paths so an inherited `MOON_DATABASE` cannot select
+another vault. The export below starts with an empty public collection.
 
 ```sh
 cargo build --locked --release
 vault_moon="$PWD/target/release/moon"
 vault_home="$(mktemp -d)"
-"$vault_moon" --home "$vault_home" --json init
-"$vault_moon" --home "$vault_home" --json health
-"$vault_moon" --home "$vault_home" --json vault audit-export \
+rehearse_moon() {
+  "$vault_moon" --home "$vault_home" --database "$vault_home/state/moon.sqlite" --json "$@"
+}
+rehearse_moon init
+rehearse_moon health
+rehearse_moon vault audit-export \
   --scope public --output "$vault_home/public-audit.tar.gz"
-"$vault_moon" --home "$vault_home" --json vault audit-verify \
+rehearse_moon vault audit-verify \
   --scope public --bundle "$vault_home/public-audit.tar.gz"
 ```
 
-A new schema-25 vault returns a verified empty public audit. To exercise an
-actual OpenClaw conversation, use the
+For hands-off background processing, see the
+[automatic setup](learning.md#automatic-learning-and-graph-maintenance). A new
+schema-28 vault returns a verified empty public audit. To exercise an actual
+OpenClaw conversation, use the
 [stock Gateway rehearsal](public-vault.md#reproduce-on-the-stock-gateway). It
 starts a temporary Gateway with `legacy` selected, publishes a synthetic
 original, then checks that the agent can search, open and cite it. The

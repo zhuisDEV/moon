@@ -166,13 +166,30 @@ Deno.test("nightly relationships review the saved proposal independently against
       const evidence = JSON.parse(
         call.prompt.split("Original evidence (JSON):\n")[1],
       );
-      assert.deepEqual([evidence.left, evidence.right], [left, right]);
+      assert.deepEqual(
+        [evidence.left, evidence.right],
+        [left, right].map(({ kind, text, originals }) => ({
+          kind,
+          text,
+          originals,
+        })),
+      );
+      assert(
+        !call.prompt.includes(left.scope) &&
+          !call.prompt.includes(left.revision),
+      );
+      assert(
+        !call.prompt.includes("none|defer") &&
+          !call.prompt.includes("accept|reject|defer"),
+      );
       assert(
         !call.prompt.includes("secret-worker-lease") &&
           !call.prompt.includes("second-secret-lease"),
       );
       if (!evidence.proposal) return contradiction;
       assert(call.prompt.includes("independent L2 relationship reviewer"));
+      assert(call.prompt.includes("decision reject."));
+      assert(!call.prompt.includes("decision none."));
       assert.deepEqual(evidence.proposal, proposed);
       assert.equal(evidence.proposal_hash, hash);
       return { decision: "accept", reason: "conflicting" };
@@ -365,4 +382,112 @@ Deno.test("stopping during knowledge preparation cancels quietly and a genuine c
     );
     await scheduler.stop();
   }
+});
+
+Deno.test("a reviewed, single-origin pair binds subject spans to the full leased originals", () => {
+  const endpoint = (doc_id: number, text: string) => ({
+    doc_id,
+    scope: "private:speaker:test",
+    kind: "memory",
+    text,
+    originals: [{
+      ...original("source:" + doc_id, text, "admitted_human"),
+      context: text,
+      origin: "event:" + doc_id,
+    }],
+  });
+  const p = {
+    ...packet,
+    left: endpoint(1, "Wharf Seven now houses the survey office."),
+    right: endpoint(2, "七号码头的值班时间是周五。"),
+  };
+  const choice = {
+    decision: "related",
+    reason: "evidence_supports",
+    left_subject: "Wharf Seven",
+    right_subject: "七号码头",
+  };
+  const parse = (
+    input: unknown,
+    q: unknown = p,
+    review = false,
+    enabled = true,
+  ) => __moonTest.linkProposal(JSON.stringify(input), q, review, enabled);
+  const prompt = __moonTest.linkPrompt(p, "l1", true);
+  assert(
+    prompt.includes("left_subject") && !prompt.includes(p.lease_token) &&
+      !prompt.includes(p.left.scope),
+  );
+  assert(!__moonTest.linkPrompt(p, "l1").includes("left_subject"));
+  const candidate = parse(choice);
+  assert.deepEqual(candidate, {
+    decision: "link",
+    kind: "related",
+    direction: "left_to_right",
+    basis: "explicit",
+    reason: "evidence_supports",
+    left_reference: "source:1",
+    right_reference: "source:2",
+    left_quote: p.left.text,
+    right_quote: p.right.text,
+  });
+  for (
+    const change of [
+      { left_subject: "Wharf Six" },
+      { right_subject: "码头值班" },
+      { left_subject: "." },
+      { left_subject: 1 },
+      { right_subject: null },
+      { left_reference: "invented" },
+      { reason: "qualified" },
+      { direction: "right_to_left" },
+    ]
+  ) assert.throws(() => parse({ ...choice, ...change }));
+  assert.throws(() => parse(choice, p, false, false));
+  const o = p.right.originals[0];
+  for (
+    const change of [
+      { scope: "private:speaker:other" },
+      { kind: "claim" },
+      { doc_id: p.left.doc_id },
+      { originals: [o, o] },
+      { originals: [{ ...o, context: "Quotation: " + o.quote }] },
+      { originals: [{ ...o, attribution: "author" }] },
+      { originals: [{ ...o, origin: p.left.originals[0].origin }] },
+    ]
+  ) {
+    assert.throws(() =>
+      parse(choice, { ...p, right: { ...p.right, ...change } })
+    );
+  }
+  const pub = {
+    ...p,
+    left: { ...p.left, scope: "public" },
+    right: { ...p.right, scope: "public" },
+  };
+  assert.throws(() => parse(choice, pub));
+  const reviewed = {
+    ...p,
+    phase: "review",
+    proposal: candidate,
+    proposal_hash: hash,
+  };
+  const reviewPrompt = __moonTest.linkPrompt(reviewed, "l2", true);
+  assert(
+    reviewPrompt.includes(hash) && reviewPrompt.includes("independent") &&
+      reviewPrompt.includes(JSON.stringify(candidate)),
+  );
+  assert.throws(() => parse(choice, reviewed, true));
+  assert.throws(() =>
+    parse(
+      { decision: "accept", reason: "evidence_supports", proposal_hash: hash },
+      reviewed,
+      true,
+    )
+  );
+  assert.equal(
+    parse({ decision: "accept", reason: "evidence_supports" }, reviewed, true)
+      .decision,
+    "accept",
+  );
 });

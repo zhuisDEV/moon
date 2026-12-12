@@ -12,9 +12,12 @@ Moon 2.9.5 uses schema 21. Topic storage was introduced by schema 11. Start with
 installed command does not expose `moon topic`. Updating does not enable
 automatic source or topic processing.
 
-In the development vault an owner can enrol a new proposal for independent
-nightly review. The worker checks the exact proposal and its original evidence
-before acceptance. The operator workflow below remains available.
+In the development vault, add the exact scope to `learning.auto_process_scopes`
+to compile queued topic definitions automatically. The worker uses the existing
+approved inputs. A separate nightly reviewer checks the exact proposal and
+originals before acceptance. Weekly organisation can also form categories
+without a topic definition. The operator workflow remains available.
+[Automatic setup](learning.md#automatic-learning-and-graph-maintenance) ·
 [Nightly review](vault-links.md)
 
 ## Define a topic
@@ -101,7 +104,7 @@ limits the full snapshot to 64 KiB and never calls tools from the model run.
 The tool submits review proposals only. It returns the job ID, result hash,
 statement count and bounded-review flag; it does not expose the snapshot or
 lease token in its normal response. It never accepts/rejects a revision or
-changes source lifecycle. There is no topic timer or automatic compiler.
+changes source lifecycle. Calling this tool does not start scheduled work.
 
 An authorised host or operator can also submit through the CLI:
 

@@ -1,6 +1,6 @@
 use crate::chunking::{TextChunk, chunk_text, sha256_hex};
 use crate::embedding::{EmbeddingProvider, vector_to_blob};
-use crate::memory::fuzzy_context_score;
+use crate::memory::{chat_fallback_score, fuzzy_context_score};
 use crate::model::{
     EmbedReport, HealthReport, IngestDocument, IngestOutcome, MemoryInput, SearchHit, SearchMode,
     SearchRequest,
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 28;
 const DEFAULT_CHUNK_CHARS: usize = 1_400;
 const DEFAULT_CHUNK_OVERLAP_CHARS: usize = 180;
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
@@ -54,6 +54,7 @@ static REGISTER_VECTOR_EXTENSION: Once = Once::new();
 pub struct Store {
     path: PathBuf,
     pub(crate) connection: Connection,
+    pub(crate) worker_budget: Option<crate::learning::budget::WorkerBudget>,
     embedding_dimensions: usize,
 }
 
@@ -140,6 +141,7 @@ impl Store {
         let mut store = Self {
             path,
             connection,
+            worker_budget: None,
             embedding_dimensions,
         };
         store.migrate()?;
@@ -187,6 +189,7 @@ impl Store {
         Ok(Self {
             path,
             connection,
+            worker_budget: None,
             embedding_dimensions,
         })
     }
@@ -448,6 +451,30 @@ impl Store {
             transaction.execute_batch(include_str!("../migrations/0025_audit_review.sql"))?;
             transaction.execute(
                 "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(25,?1)",
+                [now_ms()],
+            )?;
+        }
+
+        if existing_version < 26 {
+            transaction.execute_batch(include_str!("../migrations/0026_graph_discovery.sql"))?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(26,?1)",
+                [now_ms()],
+            )?;
+        }
+
+        if existing_version < 27 {
+            transaction.execute_batch(include_str!("../migrations/0027_graph_audit.sql"))?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(27,?1)",
+                [now_ms()],
+            )?;
+        }
+
+        if existing_version < 28 {
+            transaction.execute_batch(include_str!("../migrations/0028_learning_calls.sql"))?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES(28,?1)",
                 [now_ms()],
             )?;
         }
@@ -991,6 +1018,7 @@ impl Store {
              WHERE d.active = 1
                AND d.source_kind = 'memory'
                AND m.superseded_by IS NULL
+               AND (?3 IS NULL OR m.valid_from_ms IS NULL OR m.valid_from_ms <= ?1)
                AND (m.valid_until_ms IS NULL OR m.valid_until_ms > ?1)
                AND (?2 IS NULL OR d.scope = ?2)
                AND (?3 IS NULL OR d.id IN (SELECT document_id FROM chat_recallable_memories WHERE scope IN (SELECT value FROM json_each(?3))))
@@ -1018,8 +1046,13 @@ impl Store {
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let score_hit = if audience_scopes.is_some() {
+            chat_fallback_score
+        } else {
+            fuzzy_context_score
+        };
         hits.retain_mut(|hit| {
-            if let Some(score) = fuzzy_context_score(&request.query, &hit.content) {
+            if let Some(score) = score_hit(&request.query, &hit.content) {
                 hit.score = score;
                 true
             } else {

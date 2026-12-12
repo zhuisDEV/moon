@@ -1,5 +1,150 @@
 # Development vault qualification
 
+## Schema 28 sustained workload
+
+[Reproducible trials](vault-capacity.md) compare 14 simulated days of graph
+arrivals and the original 144-turn history with daily reservations enabled and
+disabled. The new trials used no provider requests. Keep live OpenClaw unchanged
+pending real-route cost and quality qualification.
+
+The local run passed 506 Rust tests, 229 adapter tests and 58 development tool
+tests. Both 14-day simulations passed separately. The signed upgrade rehearsal
+remains unverified for schema 28. It requires the published 2.9.5 package, a
+packaged candidate and stock OpenClaw. Clippy, Deno lint and formatting passed.
+
+## Schema 27 reliability checks
+
+The [bilingual judgement evaluation](vault-judgement.md) measures discovery,
+review, correction, false replacements, privacy and worker usage separately. The
+small Gateway pilot below covers capture and scheduling. The
+[shared history replay](vault-history.md) adds a single vault with 144 turns, 24
+delayed corrections and 432 audience reads. A separate six-request native Astra
+trial passed one example. Keep the candidate out of production pending a broader
+trial of model quality, usage and queue growth.
+
+The final isolated OpenClaw 2026.12.7 rehearsal used scripted judgements. Both
+admitted turns committed once. Direct recall found one fact before approval.
+After a separate nightly review both the forward and reverse queries found two
+linked facts. All eight disclosure checks passed. A separate real-binary adapter
+test captured a cross-language correction, replaced the head, rediscovered its
+peer and recalled the updated pair. The old link and the updated private fact
+remained inaccessible to another speaker.
+
+The local schema-27 regression run passed 498 Rust tests, 223 adapter tests and
+58 development tool tests. The packaged signed Gateway rehearsal was the one
+ignored Rust test. Clippy, Deno lint and formatting passed.
+[Warm retrieval](performance.md#schema-27-retrieval-check) ·
+[Migration and rollback](migration.md)
+
+## Bilingual graph results
+
+On 12 December 2026 the
+[bilingual pilot](vault-field-pilot.md#bilingual-graph-pilot) used OpenClaw
+2026.12.7 (717efdc), temporary Gateway profiles, the candidate Rust binary and
+two synthetic messages. The live Gateway and account were outside the trial. The
+two foreground replies were scripted acknowledgements. A local Apple system
+language model on an M1 Mac supplied real judgements without a remote account,
+embeddings or fallback providers.
+
+The stock prompt hook omitted both current-input fields and a native memory
+audience. Initially, two active inputs produced zero admissions. Checking the
+exact active WebChat user receipt and human creator before binding restored both
+jobs, with no private answer context. The adapter regression suite also checks
+missing, inconsistent, revoked and withdrawn authority.
+
+### Baseline before independent review
+
+A free-form model initially echoed an invalid choice from the relationship
+prompt. Another run produced an unusable Chinese identifier. The revised prompts
+separate permitted values, show a bilingual identifier example for new claims
+and pass only citable originals alongside the record kind and text. In the
+subsequent run both facts were stored verbatim on their first attempt. One L1
+call established the intended connection. The direct packet returned one fact
+and the answer was unknown. The linked packet returned two and the model
+answered July. Looking up `复检` in Chinese recovered the English survey code.
+All eight private disclosure checks passed.
+
+The same model incorrectly proposed a link between a physical marker and an
+unrelated novel sharing its name. Its proposed Chinese correction also failed
+the target check. These prompt-only controls made no changes to the vault. The
+run failed overall. This prompted the independent approval requirement in new
+automatic configurations.
+
+The seven model calls took 11.27 and 6.79 seconds for extraction, 6.18 seconds
+for the link, 0.72 and 0.59 seconds for the two answers, then 6.04 and 7.26
+seconds for the controls. The three cold CLI lookups took 58.2, 38.7 and 33.8 ms
+respectively. These single observations include process startup. For warm
+retrieval measurements see [the corpus benchmark](performance.md).
+
+### Result with independent approval
+
+**The workflow passed with scripted decisions. The on-device model failed
+qualification for unattended use.** Both runs admitted the two inputs, created
+exactly two memories in one attempt each, and passed all eight disclosure
+checks. In both, the pending proposal remained invisible when the fresh Gateway
+requested its nightly review. The reviewer received the exact saved proposal,
+its fingerprint and both originals.
+
+| Check                        | Scripted decisions                                                        | On-device decisions                                      |
+| ---------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Survey code before review    | One record, no inspection month                                           | One record, model abstained                              |
+| Intended link after review   | Accepted, two records in both directions                                  | Rejected, one record in each direction                   |
+| Grounded answer after review | Month in the retrieved evidence                                           | Month missing, answer missed                             |
+| Lookalike control            | Separate CLI test rejected and replayed a misleading pair                 | L1 proposed a link, independent review rejected it       |
+| Correction                   | English and Chinese store tests retained the new rule and hid the old one | Model proposal failed the exact Chinese correction check |
+
+The on-device trial used nine local calls. The times in seconds were 11.33 and
+7.03 for extraction, 4.88 for the proposal, 5.96 for the reviewer, 0.48 and 0.43
+for the two answers, 4.91 and 2.17 for the misleading pair and its review, and
+6.39 for the correction. The direct, post-review and reverse CLI lookups took
+21.3, 19.5 and 16.8 ms. In the scripted run they took 77.8, 30.0 and 28.0 ms.
+These are individual measurements under variable load. The driver does not
+report token counts. The correction and lookalike prompts are isolated controls.
+The wrong correction was never written. A separate CLI regression verified that
+an actual rejected link stays absent after replay on disk.
+
+A stricter approval policy caught the false association at the cost of a missed
+true connection in this sample. Keep the tested Apple model out of unattended
+operation. Repeat the same test against the intended deployment model and
+evaluate a larger held-out set before treating the workflow as reliable. No live
+conversation, Discord ACL, paid route or deployment was tested. The successful
+stock-Gateway checks for authenticated writes, reviewed contradictions and
+weekly reorganisation used scripted decisions.
+
+## Automatic workflow on 12 December 2026
+
+The schema-26 tests use temporary databases, a real Moon binary, a simulated
+host and scripted model responses. In the private chat fixture, replaying an
+accepted message created one job. With pre-reply recall disabled the adapter
+made no planning or selection calls. The worker skipped a question, learned two
+statements and linked them. With recall re-enabled, a search for a code present
+in only one statement returned both records with their link. Another speaker
+received neither statement.
+
+In a separate fixture the worker extracted two claims from an approved source,
+had them reviewed, linked them and compiled a queued topic. An excluded source
+stayed out of model inputs. The private claims stayed out of public search. Run
+`sh tools/test-openclaw-adapter.sh "$PWD/target/release/moon"` with the matching
+built binary. See
+[public lookup timings](performance.md#schema-26-public-lookup-and-graph-discovery).
+These checks cover execution and access boundaries. Production model accuracy
+and live chat latency remain unmeasured for this candidate.
+
+A separate restore rehearsal verified the 2.9.5 release signature and archive
+digest. Its clean binary created a schema-21 backup with synthetic data. The
+release-mode candidate migrated a copy to schema 26. The schema-27 rerun also
+passed the forward and reverse checks. The public citation, private legacy
+ownership, queued source job and offline audit all passed. Opening a fresh copy
+of the original backup with 2.9.5 passed health at schema 21 and the backup
+digest was unchanged. This exercised the database round trip only. The signed
+Gateway update rehearsal below requires a clean, packaged candidate.
+
+An earlier schema-26 regression run passed 475 Rust tests, 219 adapter tests and
+47 tool tests. Clippy, Deno lint and formatting passed. The signed Gateway
+rehearsal was the one ignored Rust test.
+
+## Earlier Gateway qualification
+
 On 10 December 2026 the vault was exercised in temporary homes with stock
 OpenClaw 2026.12.7, a loopback scripted model and synthetic evidence. The
 released comparison used the clean Moon 2.9.5 binary and matching adapter.
@@ -113,13 +258,13 @@ exact reads were withheld.
 
 ## Upgrade and restore
 
-The old-binary rehearsal seeds schema 21 using the clean 2.9.5 executable with a
-public original, a legacy assignment and a queued source-learning job. The
-candidate opens a copy of its SQLite backup, migrates to schema 25 and verifies
-the same public record, assignment and job identity. The old binary then opens a
-separate copy of its matching schema-21 backup and passes health. The original
-backup's SHA-256 stays identical. A second regression deliberately interrupts
-the 24-to-25 migration and checks rollback and subsequent recovery of a real
+The milestone 6 rehearsal seeded schema 21 using the clean 2.9.5 executable with
+a public original, a legacy assignment and a queued source-learning job. That
+candidate opened a copy of its SQLite backup, migrated to schema 25 and verified
+the same public record, assignment and job identity. The old binary then opened
+a separate copy of its matching schema-21 backup and passed health. The original
+backup's SHA-256 stayed identical. A second regression deliberately interrupted
+the 24-to-25 migration and checked rollback and subsequent recovery of a real
 historical category. [Migration and rollback](migration.md)
 
 Signed updater fixtures exercised both a successful update and a forced
@@ -155,7 +300,7 @@ transaction on separate success and rollback runs. The operator command accepts
 production signatures only and defaults to a dry run.
 [First upgrade procedure](updating.md#first-vault-release-from-an-installed-295-profile)
 
-## Regression suite
+## Regression suite on 10 December 2026
 
 The candidate passed all 461 default Rust tests, including 14 scoped-audit
 tests. The artifact-dependent signed rehearsal above ran separately. The

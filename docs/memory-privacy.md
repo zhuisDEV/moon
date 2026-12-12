@@ -65,6 +65,14 @@ one-to-one Discord DM to recall what Moon learned across these channels. A
 shared token login, a client label or a display name supplies no personal
 identity.
 
+When the memory slot is `none`, the Moon engine may verify a personal WebChat
+turn through the active `chat.send` record. The session must be a direct,
+non-incognito chat created by the same registered human as the external user
+event. The run, session, transcript entry and any supplied input projection must
+agree. A partial or revoked native grant cannot take this path. Moon checks
+again before binding that sender alone, then waits for the host to commit the
+accepted turn. This never grants private retrieval in WebChat.
+
 New external bot messages in Discord text rooms configured by exact guild and
 channel IDs can enter the Master's private memory when their linked Discord
 identity has both `VIEW_CHANNEL` and `READ_MESSAGE_HISTORY` at receipt.

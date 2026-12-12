@@ -26,6 +26,9 @@ pub struct DistillBatchProposal {
     supersedes_document_id: Option<i64>,
     #[serde(default)]
     valid_until_ms: Option<i64>,
+    // Preserve receipt hashes for jobs created before the compact format.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    verbatim_replacement: bool,
 }
 
 fn default_memory_kind() -> String {
@@ -79,6 +82,13 @@ impl Store {
         let Some((id, session_id)) = pending else {
             return Ok(json!({"status":"idle"}));
         };
+        if !crate::learning::budget::claim(
+            &tx,
+            self.worker_budget,
+            crate::learning::budget::Kind::Intake,
+        )? {
+            return Ok(crate::learning::budget::exhausted());
+        }
         let token = random_nonce(&tx)?;
         let packet = tx.query_row(
             "SELECT d.scope,substr(d.body,7),a.sender,e.completed_at_ms,
@@ -130,7 +140,23 @@ impl Store {
             return Ok(receipt);
         }
         ensure!(expiry > now_ms(), "L1 lease is no longer current");
+        let single = proposals.len() == 1;
         for prop in proposals {
+            if prop.verbatim_replacement {
+                // L2 can flag the same head while the L1 model is working.
+                // Recheck the shortcut's narrower authority under this lock.
+                ensure!(single && prop.kind=="fact" && prop.evidence_quote==prop.content &&
+                    prop.valid_until_ms.is_none() && !prop.pinned && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_heads h
+                     JOIN memory_items m ON m.document_id=h.document_id
+                     WHERE h.scope=?1 AND h.canonical_key=?2 AND h.document_id=?3
+                       AND m.memory_kind='fact' AND m.valid_until_ms IS NULL
+                       AND coalesce(m.last_confirmed_at_ms,m.observed_at_ms) IS NOT NULL
+                       AND NOT EXISTS(SELECT 1 FROM learning_reviews r WHERE r.document_id=h.document_id
+                           OR (r.document_id IS NULL AND r.scope=h.scope AND r.canonical_key=h.canonical_key)))",
+                    params![scope,prop.canonical_key,prop.supersedes_document_id], |row| row.get::<_,bool>(0))?,
+                    "replacement target requires full review");
+            }
             distill_in_transaction(&tx, prop.into_input(&scope, session))?;
         }
         tx.execute(

@@ -857,6 +857,13 @@ impl Store {
                     tx.execute("UPDATE topic_jobs SET status='cancelled',last_error='duplicate',failure_code=NULL,updated_at_ms=?2 WHERE job_id=?1",params![job.id,now_ms()])?;
                     continue;
                 }
+                if !crate::learning::budget::claim(
+                    &tx,
+                    self.worker_budget,
+                    crate::learning::budget::Kind::Knowledge,
+                )? {
+                    return Ok(crate::learning::budget::exhausted());
+                }
                 tx.execute("UPDATE topic_jobs SET base_revision_id=?2,input_fingerprint=?3,snapshot_json=?4,status='leased',attempts=attempts+1,attempt_token=?5,lease_until_ms=?6,last_error=NULL,failure_code=NULL,updated_at_ms=?7 WHERE job_id=?1",params![job.id,snap.base_revision_id,hash,raw,token,lease_until,now_ms()])?;
                 if job.snapshot.is_none() {
                     for dep in &snap.dependencies {

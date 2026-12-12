@@ -1,5 +1,105 @@
 # Vault field evaluation
 
+For the separate 150-case model and storage check, see
+[Judgement evaluation](vault-judgement.md). The
+[shared history and Astra trial](vault-history.md) separates 144 synthetic
+conversation turns from six authorised native model requests. Neither requires
+installing the candidate.
+
+## Bilingual graph pilot
+
+This rehearsal uses two private personal WebChat inputs in a temporary vault.
+The first identifies a survey's calibration marker in English. The second gives
+the marker's annual inspection month in Chinese. A stock Gateway authenticates
+the synthetic user and acknowledges both turns through a loopback fixture. Moon
+is the selected engine with `automaticRecall: false`. The probe checks the two
+active host events, sender, exclusive ownership, exact evidence and pending job
+identities. It then closes that Gateway and opens a second isolated one with the
+built-in engine. Moon's worker must recover the same queue, learn both facts and
+nominate the pair. The probe enables the automatic preset's independent link
+review policy on a loopback-only route. After L1 proposes a connection, it waits
+for the next real minute boundary and starts a fresh reviewer Gateway. It never
+alters queue timestamps. A pending connection must remain invisible to retrieval
+until approval.
+
+Run from the repository root with a matching local build and absolute paths. The
+default model replies are scripted. No live profile, account or embedding
+provider is required.
+
+```sh
+cargo build --locked --release --bin moon
+pilot_node="$(node -p 'process.execPath')"
+pilot_launcher=/absolute/path/to/openclaw/openclaw.mjs
+pilot_moon="$PWD/target/release/moon"
+graph_trial() {
+  deno run --no-config --no-remote --no-prompt --allow-read --allow-write \
+    --allow-run="$pilot_node,$pilot_moon${1:+,$1}" --allow-net=127.0.0.1 \
+    tools/vault-graph-pilot.ts "$pilot_node" "$pilot_launcher" "$pilot_moon" "$@"
+}
+graph_trial
+cargo test --locked --test graph_quality
+```
+
+The direct lookup runs after extraction and before the link judgement. The
+second lookup uses the same audience and query after the worker stops. The
+reverse lookup starts with the unsegmented Chinese phrase `复检`. The eight
+disclosure checks cover both queries as public, another user, a mixed audience
+and public vault search. The Rust cases also replace a previous rule, reject
+misleading pairs and check temporal permissions in both languages.
+
+### On-device inference
+
+To test model judgement, pass an absolute path to a trusted offline executable
+that reads one UTF-8 prompt from stdin and prints just its answer. The driver
+runs with an empty inherited environment and a temporary working directory. The
+Deno network restriction applies to the harness. Only choose a driver whose own
+execution stays local. An example for a Mac with the macOS 27 SDK and an
+available Apple on-device system model follows.
+
+```sh
+pilot_dir="$(mktemp -d)"
+cat >"$pilot_dir/local.swift" <<'SWIFT'
+import Foundation
+import FoundationModels
+
+@main struct OnDevice {
+    static func main() async {
+        guard case .available = SystemLanguageModel.default.availability,
+              let input = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8),
+              !input.isEmpty else { exit(2) }
+        do {
+            let session = LanguageModelSession(model: SystemLanguageModel.default)
+            let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 650)
+            let response = try await session.respond(to: input, options: options)
+            print(response.content)
+        } catch {
+            exit(3)
+        }
+    }
+}
+SWIFT
+swiftc -parse-as-library "$pilot_dir/local.swift" -o "$pilot_dir/on-device"
+graph_trial "$pilot_dir/on-device"
+```
+
+The optional driver receives Moon's curator, proposer and reviewer prompts
+without host boilerplate. The harness strips a single outer Markdown fence and
+makes no changes to the JSON fields. Moon validates the results and writes
+accepted work. The positive path uses two extra driver calls to answer the same
+question from each packet. It must abstain before the link and give the correct
+month afterwards. These answer calls measure grounding separately from
+OpenClaw's chat UI and planner.
+
+Two independent controls use the same production prompt builders and validators.
+One compares a novel with a similarly named physical marker. A false proposal
+must be rejected by a fresh reviewer. The other corrects July to September in
+Chinese and must keep the exact target and key. They have no write access. A
+model miss yields a non-zero exit and an aggregate report with stage timings and
+scores. The report never includes raw model responses, private profile IDs or
+text. The driver can be invoked at most nine times. The two foreground
+acknowledgements remain scripted in both modes.
+[Results and limitations](vault-qualification.md#bilingual-graph-results)
+
 ## Three-question rehearsal
 
 The pilot opens a temporary vault and stock Gateway with the built-in context

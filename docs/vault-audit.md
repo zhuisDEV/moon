@@ -7,7 +7,7 @@ read-only; verification needs only the archive. Neither operation runs a model.
 
 ## Create a bundle
 
-Use the development binary with a matching schema-25 vault. The example selects
+Use the development binary with a matching schema-28 vault. The example selects
 `public`. For a private correction, use the speaker scope recorded on the
 revision. For source learning, use the exact scope selected at import. Each
 export takes one scope, and an empty result has the same shape as any other
@@ -17,7 +17,7 @@ bundle.
 vault_home=/path/to/rehearsal-vault
 audit_dir="$(mktemp -d)"
 scope=public
-moon --home "$vault_home" --json vault audit-export \
+moon --home "$vault_home" --database "$vault_home/state/moon.sqlite" --json vault audit-export \
   --scope "$scope" --output "$audit_dir/moon-audit.tar.gz"
 ```
 
@@ -28,7 +28,7 @@ export. To find the scope of an explicit save, pass its stable reference to
 `vault history` and read the `scope` field on the relevant revision.
 
 ```sh
-moon --home "$vault_home" --json vault history --reference "$record_reference"
+moon --home "$vault_home" --database "$vault_home/state/moon.sqlite" --json vault history --reference "$record_reference"
 ```
 
 Copy the file through the recipient's authorised transfer channel and keep the

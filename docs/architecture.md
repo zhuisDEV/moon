@@ -16,9 +16,13 @@ flowchart LR
     C -->|selected context| A
     V <--> D[("Moon SQLite")]
     T -->|cited result or write receipt| A
-    H["Verified host events"] -->|durable intake| D
+    C -->|verified accepted turns| D
+    S["Approved sources and topic definitions"] -->|enrolled work| D
     D -->|eligible work| W["L1 after intake · L2 nightly and weekly"]
     W -->|validated revisions| D
+    D -->|changed records| G["Scoped term index and reviewed neighbours"]
+    G -->|candidate pairs| W
+    D -->|current links and evidence| V
     D -->|authorised snapshot| E["Offline audit"]
 ```
 
@@ -64,7 +68,9 @@ The optional engine uses its existing audience-checked recall path on the same
 vault. The agent can also search public wording and open the resulting
 publication reference with the ordinary tools. Changing only the engine
 selection preserves record identities, revision history and pending jobs in the
-same database.
+same database. Setting `automaticRecall: false` keeps admission and delivery
+checks with this engine while skipping automatic pre-reply retrieval.
+[Automatic learning and graph maintenance](learning.md#automatic-learning-and-graph-maintenance)
 
 The adapter takes the host's verified invocation and memory audience, checks
 they are still current across awaited work, and verifies the speaker and actual
@@ -92,6 +98,17 @@ Moon engine is selected, route its durable turn callback to the same intake. Use
 one capture path per accepted turn and one scheduler per vault so switching
 engines cannot double-record evidence or run learning twice.
 [OpenClaw turn contract](https://docs.openclaw.ai/concepts/context-engine)
+
+With the Moon engine and the memory slot set to `none`, a personal WebChat turn
+can arrive without a native memory audience or current-input fields. Before the
+reply, Moon uses the active hook's run ID to open the exact `chat.send` user
+event. The registered, unmerged human session creator, external user provenance,
+active transcript entry and direct sender must agree. If the host supplies an
+input projection, both the ID and text must match. Moon rechecks the receipt and
+principal before binding. This authorises sender-only intake, never private
+reply context. A missing or expired grant on a different route cannot use this
+path. The engine still requires the matching accepted turn before it records
+evidence.
 
 Rust records scrubbed evidence, the unique intake key and its pending job in one
 transaction. Only advance the recovery cursor after a durable commit. Duplicate
@@ -146,12 +163,11 @@ originals. An unchanged proposal is a no-op. Correction, expiry, withdrawal or
 loss of access must exclude affected results immediately, even with the worker
 offline. Preserve authorised history and honour deletion across derived copies.
 
-Schema 23 implements this relationship model. A pair belongs to one scope.
-Discovery rotates through bounded candidate windows. Durable leases separate
-model calls from database transactions. The reviewer sees the saved proposal,
-its hash and current originals in a fresh, tool-free invocation. Read-time
-checks hide stale results even while the worker is stopped.
-[Implemented review and public traversal](vault-links.md)
+Schema 23 introduced this relationship model. A pair belongs to one scope.
+Durable leases separate model calls from database transactions. The reviewer
+sees the saved proposal, its hash and current originals in a fresh, tool-free
+invocation. Read-time checks hide stale results even while the worker is
+stopped. [Implemented review and public traversal](vault-links.md)
 
 Schema 24 adds weekly occurrence budgets, leased attempts and review receipts.
 SQLite retains category revisions, member versions, original locators and
@@ -160,6 +176,102 @@ in the same transaction as related category edits. The proposer and reviewer run
 in separate tool-free contexts. A replay or an unchanged interpretation adds no
 revision. Public browsing checks current eligibility for the alias, successor
 and original evidence. [Weekly workflow and verification](vault-weekly.md)
+
+### Schema 28 background model accounting
+
+SQLite stores aggregate calls and fallback reservations by local date and work
+class. A worker preparation checks the applicable ceiling inside the same
+immediate transaction that acquires its lease. A failed reservation leaves the
+job available. Fallback dispatch uses a new transaction before the next model
+route. Weekly fallback already has its own lease. There is no refund after an
+interruption. Each date uses the L2 timezone at reservation time, independently
+of the occurrence keys used to select evidence.
+
+The [daily limits](learning.md#daily-model-reservations) apply to the matching
+adapter. Foreground work, direct operator commands and provider-internal
+attempts are outside this accounting. The ledger contains no evidence, job
+identifiers or identities. The [continuous workload](vault-capacity.md) compares
+the original discovery policy with the lower-volume policy used by workers with
+daily limits.
+
+### Incremental knowledge graph in schemas 26 and 27
+
+SQLite records changes to documents, citations, support and reviewed edges in a
+separate queue keyed by document. Repeated changes coalesce. The graph consumes
+the same change notifications as weekly organisation even when the weekly
+schedule is off. Migration queues existing candidates without resetting review
+decisions or leases. A pass takes up to four recent and four oldest changes.
+Every fourth L1 claim goes to the oldest ready pair. Nightly review finishes
+admitted work first. The first of every four new slots goes to the oldest
+eligible pair. Other slots favour strong matches within the same previous review
+date. A job still has to meet the nightly cutoff.
+
+The worker indexes up to 48 scoped term hashes per current record. Shared
+English stems, Chinese bigrams and uncommon alphanumeric codes nominate
+potential matches. Each term contributes at most 32 peers. An extra posting
+detects saturation. Saturated ordinary terms can refine a nomination that has
+another signal. Distinct single identifiers reduce lexical priority while
+preserving priority from the graph. Previous peers of a correction, nearby
+records and paths of two reviewed links can also nominate pairs. Each changed
+record proposes at most six pairs per visit. The same unordered pair and
+revision hash has a single job. A hash collision or a path through a third
+record cannot establish a relationship. An idle scan rotates through older
+versions and samples at most two distant peers per version. This bounds
+speculative work and can miss a link with no common signal. When a pass starts
+with at least 128 L1 pairs or 32 nightly pairs pending, Moon pauses both nearby
+and distant sampling. It keeps indexing changes and checking actual matches,
+corrections and graph paths. This describes the original policy, retained for
+unmetered work. Workers with daily reservations use a narrower
+[discovery policy](vault-links.md#how-the-graph-forms) and pause sampling at 24
+L1 or eight nightly pairs.
+
+The automatic preset sets `learning.l1.require_link_review`. The CLI reopens the
+operator’s configuration on submission. The stricter of the policy at worker
+start and the policy at submission applies. A valid L1 proposal is stored with
+its fingerprint for independent nightly review. Nothing can traverse it until
+the reviewer accepts it against the matching originals. A comparable name can
+fool an extractor even when both quotations are exact. The second judgement can
+still make mistakes. Existing configurations keep their original fast path for
+simple explicit links unless they opt in.
+
+Schema 27 adds a rotating audit to graph discovery. At most once per minute, one
+transaction checks up to eight stored edges and advances a persisted cursor.
+Each pass fixes its upper row ID at the start so new links cannot starve older
+evidence. The audit uses the same projection as reads. A missing endpoint may
+have a current successor in its own scope. The worker can nominate that pair
+once against its current revisions. It never transfers the old verdict. If
+citations no longer resolve on an unchanged pair, the original proposal must
+still match the saved fingerprint before a separate review can be queued.
+Missing evidence stays hidden. Healthy links require no inference calls.
+
+A pending review checks the reconstructed proposal and its digest before
+dispatch and on return. Malformed proposals become stale. An endpoint change can
+nominate the current, compatible successors through the same scoped lookup as
+the audit, including for a proposal with no published edge.
+[Reproduction and limits](vault-history.md)
+
+Search, weekly organisation and graph discovery share the same read-time
+validation of both endpoint versions and exact citation ranges. Automatic
+neighbourhoods inspect up to eight links in each direction with priority for
+unresolved disagreements. Public search adds up to two reviewed links per hit.
+Automatic recall checks the requested audience again and uses only remaining
+packet space for a single hop from the first three direct matches. A linked peer
+supplies no transcript access. Two direct matches can retain a link label
+without changing rank or their own history permissions. If both sides of an
+unresolved disagreement reach the selector and it chooses both, the final prompt
+budgets them together, including escaping. Explicit traversal remains available
+when a larger neighbourhood matters.
+
+SQLite may tokenise a whole Chinese sentence as one word. On a full-text miss, a
+query of two or more Han characters can match a complete contiguous phrase in
+the bounded, reader-visible fallback. Graph discovery also recognises an
+identifier embedded in Han text such as `复查ZX91的记录`.
+
+The source and topic worker rotates through explicitly enrolled scope queues. It
+checks the current scope list before dispatch, fallback and submission. Each new
+proposal goes through the existing independent nightly reviewer. Publication
+remains a separate user action. See the [worker contract](vault-links.md) and
+[local measurements](performance.md).
 
 ### Independent audit
 

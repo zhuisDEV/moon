@@ -1,7 +1,7 @@
 //! Warm public vault API qualification. The fixture and all SQLite files
 //! live inside a new temporary directory for each run.
 use anyhow::{Context, Result, ensure};
-use moon::Store;
+use moon::{Store, relationships::review};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
@@ -128,6 +128,54 @@ fn timed<T>(samples: &mut Vec<f64>, record: bool, f: impl FnOnce() -> Result<T>)
     Ok(result)
 }
 
+// Measure the additional work for a search carrying reviewed evidence after
+// the ordinary control trials. The synthetic judgement is deterministic.
+fn linked_search(store: &mut Store) -> Result<Value> {
+    let a = "Survey ZX91 classifies the Kestrel nebula polarisation spectrum as provisional.";
+    let b = "For survey ZX91 repeat the Kestrel nebula polarisation spectrum measurement.";
+    store.publish_memory(ACTOR, "fact", a, None)?;
+    let other = store.publish_memory(ACTOR, "skill", b, None)?;
+    let start = Instant::now();
+    let packet = review::prepare(store, "l1", 1, None, 60_000, None, false)?;
+    let prepare_ms = start.elapsed().as_secs_f64() * 1000.0;
+    ensure!(
+        packet["left"]["text"] == a && packet["right"]["text"] == b,
+        "fresh visible pair failed priority check"
+    );
+    let decision = json!({"decision":"link","reason":"evidence_supports","basis":"explicit","direction":"left_to_right","kind":"related",
+        "left_quote":a,"left_reference":packet["left"]["originals"][0]["reference"],
+        "right_quote":b,"right_reference":packet["right"]["originals"][0]["reference"]});
+    let result = review::propose(
+        store,
+        packet["job_id"].as_i64().context("missing job")?,
+        packet["lease_token"].as_str().context("missing lease")?,
+        decision,
+    )?;
+    ensure!(result["status"] == "linked", "fixture judgement failed");
+    let mut linked = vec![];
+    for i in 0..WARMUPS + ROUNDS {
+        let hits = timed(&mut linked, i >= WARMUPS, || store.vault_search("ZX91"))?;
+        ensure!(
+            hits.len() == 2
+                && hits.iter().enumerate().all(|(i, r)| r.links.len() == 1
+                    && r.links[0].reference == hits[1 - i].reference
+                    && r.links[0].citations[0].quote == a
+                    && r.links[0].citations[1].quote == b),
+            "missing reviewed link or original"
+        );
+    }
+    store.withdraw_publication(
+        ACTOR,
+        other["document_id"].as_i64().context("fixture receipt")?,
+    )?;
+    let remaining = store.vault_search("ZX91")?;
+    ensure!(
+        remaining.len() == 1 && remaining[0].links.is_empty(),
+        "withdrawn peer still returned"
+    );
+    Ok(json!({"first_prepare_ms":prepare_ms,"two_linked_hits":distribution(linked)}))
+}
+
 fn run(home: &Path, count: usize) -> Result<Value> {
     let path = home.join("state/moon.sqlite");
     let mut store = Store::open(&path, 384)?;
@@ -217,7 +265,7 @@ fn run(home: &Path, count: usize) -> Result<Value> {
         json!({"active_publications":count,"active_chunks":chunks,"vector_dimensions":384,"embeddings":"none",
         "mode":"public lexical search with bounded fuzzy fallback; exact public read",
         "target_queries":CASES.iter().map(|c|c.1).collect::<Vec<_>>(),"abstention_queries":MISSES,
-        "target_top1":top1,"target_top5":top5,"exact_correct":exact,"correct_abstentions":abstentions,
+        "graph_probe":linked_search(&mut store)?,"target_top1":top1,"target_top5":top5,"exact_correct":exact,"correct_abstentions":abstentions,
         "warmups_per_query":WARMUPS,"rounds":ROUNDS,"target_search":distribution(search),"no_hit_search":distribution(miss),
         "broad_search":distribution(broad),"exact_read":distribution(read),"withdrawn_read":distribution(read_miss)}),
     )

@@ -153,6 +153,15 @@ pub fn prepare(
         [now],
     )?;
     let result = claim(&tx, occurrence, limits, lease_ms, now)?;
+    if result["status"] == "prepared"
+        && !crate::learning::budget::claim(
+            &tx,
+            store.worker_budget,
+            crate::learning::budget::Kind::Review,
+        )?
+    {
+        return Ok(crate::learning::budget::exhausted());
+    }
     tx.commit()?;
     Ok(result)
 }

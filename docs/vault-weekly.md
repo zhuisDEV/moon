@@ -3,7 +3,10 @@
 The development vault can reorganise categories and refine topic interpretations
 in the background. The answering agent keeps using its regular OpenClaw tools.
 Weekly review is disabled by default and uses the configured L2 model route and
-reasoning effort independently of the nightly L2 switch.
+reasoning effort independently of the nightly L2 switch. The
+[automatic preset](learning.md#automatic-learning-and-graph-maintenance) enables
+both. Weekly selection follows current reviewed links and excludes stale
+neighbours, including originals withdrawn since the last review.
 
 ## Run a rehearsal
 
@@ -63,8 +66,8 @@ review packet can hide it. Only declared topic premises can supply citations.
 Operators can inspect the same temporary vault locally.
 
 ```sh
-moon --home "$vault_home" --json learning weekly-status
-moon --home "$vault_home" --json vault category-history --scope "$scope" --reference "$category"
+moon --home "$vault_home" --database "$vault_home/state/moon.sqlite" --json learning weekly-status
+moon --home "$vault_home" --database "$vault_home/state/moon.sqlite" --json vault category-history --scope "$scope" --reference "$category"
 ```
 
 The status reports model calls, batches, dirty records, work awaiting an

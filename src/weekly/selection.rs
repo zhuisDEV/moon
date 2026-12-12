@@ -1,4 +1,5 @@
 use super::*;
+use crate::relationships::current_neighbours;
 
 // Reserve space for independent source/topic originals and category mappings.
 // Never truncate a quotation: omit whole records and leave unvisited work queued.
@@ -165,16 +166,6 @@ fn load_anchor(
     Ok(None)
 }
 
-fn neighbours(tx: &Transaction<'_>, id: i64, limit: usize) -> Result<Vec<i64>> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT to_id FROM vault_relationships WHERE from_id=?1
-        UNION ALL SELECT from_id FROM vault_relationships WHERE to_id=?1 LIMIT ?2",
-    )?;
-    Ok(stmt
-        .query_map(params![id, limit as i64], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
 struct Collection {
     scope: String,
     family: Family,
@@ -198,39 +189,43 @@ impl Collection {
         deferred: &mut super::sizes::SizeDeferrals,
     ) -> Result<()> {
         for group in categories::matching_groups(tx, &self.scope, anchors, date)? {
-            if matches!(
-                self.insert_group(tx, &group.premises)?,
-                GroupAdmission::TooLarge
-            ) {
+            let missing: BTreeSet<_> = group
+                .premises
+                .into_iter()
+                .filter(|id| !self.seen.contains(id))
+                .collect();
+            let members = missing.into_iter().map(|id| endpoint(tx, id));
+            if matches!(self.insert_group(members)?, GroupAdmission::TooLarge) {
                 deferred.categories.insert((group.id, group.revision));
             }
         }
         Ok(())
     }
 
-    fn insert(&mut self, tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    fn insert(&mut self, record: Endpoint) -> Result<bool> {
+        if self.seen.contains(&record.doc_id) {
+            return Ok(false);
+        }
         Ok(matches!(
-            self.insert_group(tx, &[id])?,
+            self.insert_group(std::iter::once(Ok(Some(record))))?,
             GroupAdmission::Added
         ))
     }
 
-    fn insert_group(&mut self, tx: &Transaction<'_>, ids: &[i64]) -> Result<GroupAdmission> {
+    fn insert_group(
+        &mut self,
+        members: impl ExactSizeIterator<Item = Result<Option<Endpoint>>>,
+    ) -> Result<GroupAdmission> {
         // Stage every missing premise. A large or withdrawn group cannot
         // spend the packet budget on a prefix and mask the next valid group.
-        let missing: BTreeSet<_> = ids
-            .iter()
-            .copied()
-            .filter(|id| !self.seen.contains(id))
-            .collect();
-        if missing.is_empty() {
+        if members.len() == 0 {
             return Ok(GroupAdmission::Skipped);
         }
         let mut records = Vec::new();
         let mut bytes = self.bytes;
-        let mut oversized = self.records.len() + missing.len() > RECORD_LIMIT;
-        for id in missing {
-            let Some(record) = endpoint(tx, id)? else {
+        let mut oversized = self.records.len() + members.len() > RECORD_LIMIT;
+        for member in members {
+            let Some(record) = member? else {
                 return Ok(GroupAdmission::Skipped);
             };
             if record.scope != self.scope || family(&record) != Some(self.family) {
@@ -286,9 +281,19 @@ pub(super) fn new_batch(
     let mut deferred = super::sizes::SizeDeferrals::default();
     collection.gather_categories(tx, &[id], date, &mut deferred)?;
     let mut anchors = vec![id];
-    for peer in neighbours(tx, id, limits.size / 3)? {
-        if collection.insert(tx, peer)? {
-            anchors.push(peer);
+    let neighbour_slots = limits.size / 3;
+    if neighbour_slots > 0 {
+        // A category may already have added some peers as context. Use the
+        // validated endpoint directly and count only newly admitted neighbours.
+        let sample = neighbour_slots + collection.records.len() - 1;
+        for (peer, _) in current_neighbours(tx, &collection.records[0], sample)? {
+            let peer_id = peer.doc_id;
+            if collection.insert(peer)? {
+                anchors.push(peer_id);
+                if anchors.len() == neighbour_slots + 1 {
+                    break;
+                }
+            }
         }
     }
     let reserve = usize::from(limits.size >= 4);
@@ -309,7 +314,10 @@ pub(super) fn new_batch(
             if anchors.len() >= target {
                 break;
             }
-            if collection.insert(tx, peer)? {
+            if !collection.seen.contains(&peer)
+                && let Some(record) = endpoint(tx, peer)?
+                && collection.insert(record)?
+            {
                 anchors.push(peer);
             }
         }

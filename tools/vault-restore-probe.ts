@@ -111,7 +111,7 @@ try {
   await cli(candidate, next, ["init"]);
   const modern = await cli(candidate, next, ["health"]);
   assert(modern.ok);
-  assert.equal(modern.schema_version, 25);
+  assert.equal(modern.schema_version, 28);
   assert.deepEqual(inspect(next), baseline);
   const hit =
     (await cli(candidate, next, ["vault", "search"], "archive daylight"))

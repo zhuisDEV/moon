@@ -288,6 +288,7 @@ Deno.test("source tool rejects unknown and unsafe request fields before any I/O"
     const input of [
       {},
       { scope: SCOPE, accept: true },
+      { scope: SCOPE, worker: { config: {} } },
       { scope: SCOPE, lease_token: TOKEN },
       { scope: "synthetic-sensitive-value\n" },
       { scope: SCOPE, source_key: "bad key" },

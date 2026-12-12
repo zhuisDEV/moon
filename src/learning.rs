@@ -1,12 +1,13 @@
 //! Durable, bounded L2 reconciliation. The host runs the model; this module owns
 //! evidence selection, leases and atomic validation of the resulting changes.
+pub mod budget;
 mod l1;
 pub use l1::DistillBatchProposal;
 
 use crate::chunking::sha256_hex;
 use crate::memory::{
-    distill_in_transaction, fuzzy_context_score, insert_citation, load_evidence, reference_terms,
-    sync_memory_indexes,
+    distill_in_transaction, fuzzy_context_score, identifier_tokens, insert_citation, load_evidence,
+    reference_terms, relationship_terms, sync_memory_indexes,
 };
 use crate::model::{DeliveredReply, DistillInput};
 use crate::redaction::redact_text;
@@ -182,6 +183,7 @@ struct RetrySupport {
 }
 
 struct RelatedMemories {
+    recent_only: bool,
     memories: Vec<LearningMemory>,
     omitted_matches: usize,
     candidate_scan_limited: bool,
@@ -404,7 +406,8 @@ impl Store {
             .filter(|e| e.selected)
             .map(|e| e.document_id)
             .collect();
-        let related = related_memories(&transaction, &scope, &query, 128, &selected_documents)?;
+        let related =
+            related_memories(&transaction, &scope, &query, 128, &selected_documents, None)?;
         let mut omitted_memory_count = related.omitted_matches;
         for memory in related.memories {
             let previous_len = evidence.len();
@@ -464,6 +467,13 @@ impl Store {
         let run_id = if request.preview {
             None
         } else {
+            if !crate::learning::budget::claim(
+                &transaction,
+                self.worker_budget,
+                crate::learning::budget::Kind::Review,
+            )? {
+                return Ok(crate::learning::budget::exhausted());
+            }
             let run_id = random_nonce(&transaction)?;
             transaction.execute(
                 "INSERT INTO learning_runs(run_id,run_key,scope,status,created_at_ms,lease_until_ms,snapshot_hash,snapshot_json)
@@ -489,6 +499,17 @@ impl Store {
         limit: usize,
         max_chars: usize,
     ) -> Result<Value> {
+        self.learning_related_for_turn(scope, query, limit, max_chars, None)
+    }
+
+    pub fn learning_related_for_turn(
+        &self,
+        scope: &str,
+        query: &str,
+        limit: usize,
+        max_chars: usize,
+        lease: Option<(&str, &str)>,
+    ) -> Result<Value> {
         if scope.is_empty()
             || query.is_empty()
             || query.len() > 64_000
@@ -497,14 +518,41 @@ impl Store {
         {
             anyhow::bail!("invalid related-memory scope, query or limits");
         }
+        // Resolve index hints, active heads and their citations together.
+        let snapshot = self.connection.unchecked_transaction()?;
+        // Only a leased, admitted turn can supply a recency window. In
+        // particular this never broadens ordinary recall or L2's input.
+        let recent_at = if let Some((session, token)) = lease {
+            snapshot
+                .query_row(
+                    "SELECT e.completed_at_ms FROM evidence_sessions e
+                 JOIN l1_intake_jobs j ON j.evidence_id=e.id
+                 JOIN evidence_admissions a ON a.evidence_id=e.id
+                 JOIN documents d ON d.id=e.document_id
+                 WHERE e.session_id=?1 AND d.active=1 AND d.scope=?2
+                   AND j.status='leased' AND j.available_at_ms>?3
+                   AND substr(d.body,7,1000)=?4 AND j.lease_token=?5",
+                    params![session, scope, now_ms(), query, token],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        let related = related_memories(&snapshot, scope, query, limit, &[], recent_at)?;
+        snapshot.commit()?;
         let mut memories = Vec::new();
-        for memory in related_memories(&self.connection, scope, query, limit, &[])?.memories {
+        for memory in related.memories {
             memories.push(memory);
             if serde_json::to_string(&memories)?.chars().count() > max_chars.saturating_sub(64) {
                 memories.pop();
             }
         }
-        Ok(json!({"memories":memories}))
+        let mut result = json!({"memories":memories});
+        if related.recent_only && !memories.is_empty() {
+            result["recent_only"] = json!(true);
+        }
+        Ok(result)
     }
 
     pub fn learning_apply(
@@ -722,12 +770,21 @@ impl Store {
         let reviews = statement.query_map([], |row| Ok(json!({"review_id":row.get::<_,i64>(0)?,"run_id":row.get::<_,String>(1)?,"document_id":row.get::<_,Option<i64>>(2)?,"scope":row.get::<_,String>(3)?,"canonical_key":row.get::<_,String>(4)?,"created_at_ms":row.get::<_,i64>(5)?,"reason":row.get::<_,String>(6)?,"evidence_session_ids":serde_json::from_str::<Value>(&row.get::<_,String>(7)?).unwrap_or(Value::Null)})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         // Content-free operator counters. The public traversal has its own
         // audience-filtered projection, including when returning an empty list.
+        let audit = self.connection.query_row(
+            "SELECT audit_at_ms,audit_checked,audit_nominated FROM relationship_discovery WHERE singleton=1",
+            [],
+            |row| Ok(json!({"last_checked_at_ms":row.get::<_,i64>(0)?,
+                            "edges_checked":row.get::<_,i64>(1)?,
+                            "pairs_nominated":row.get::<_,i64>(2)?})),
+        )?;
         let relationship_jobs = self.connection.query_row(
             "SELECT count(*) FILTER(WHERE state='l1'), count(*) FILTER(WHERE state='l2'),
-                    count(*) FILTER(WHERE state='review'), (SELECT max(occurrence) FROM relationship_night_jobs)
+                    count(*) FILTER(WHERE state='review'), (SELECT max(occurrence) FROM relationship_night_jobs),
+                    (SELECT count(*) FROM relationship_pending)
              FROM relationship_jobs",
             [], |row| Ok(json!({"awaiting_l1":row.get::<_,i64>(0)?, "awaiting_l2":row.get::<_,i64>(1)?,
-               "awaiting_reviewer":row.get::<_,i64>(2)?, "last_occurrence":row.get::<_,Option<String>>(3)?})),
+               "awaiting_reviewer":row.get::<_,i64>(2)?, "last_occurrence":row.get::<_,Option<String>>(3)?,
+               "pending_discovery":row.get::<_,i64>(4)?, "audit":audit})),
         )?;
         Ok(
             json!({"relationship_jobs":relationship_jobs,"l1_jobs":self.l1_status()?,"pending_evidence":pending,"retry_pending_evidence":retry_pending,"parked_evidence":parked,"processed_evidence":processed,"runs":runs,"reviews":reviews}),
@@ -901,16 +958,125 @@ fn preceding_delivered_reply(
         .optional()?)
 }
 
+fn correction_codes(value: &str) -> BTreeSet<String> {
+    identifier_tokens(value)
+        .take(256)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn related_score(
+    query: &str,
+    terms: &[String],
+    codes: &BTreeSet<String>,
+    single_turn: bool,
+    memory: &LearningMemory,
+) -> Option<f64> {
+    let same_code = if codes.is_empty() {
+        false
+    } else {
+        // A correction retains its canonical key even if the code changed.
+        let mut identifiers = correction_codes(&memory.content);
+        if identifiers.is_empty() {
+            identifiers = correction_codes(&memory.canonical_key);
+        }
+        let exact = !identifiers.is_disjoint(codes);
+        // The L2 query may concatenate several unrelated originals. A code
+        // in one must never exclude a subject referenced in another.
+        if single_turn
+            && !exact
+            && (!identifiers.is_empty() || identifier_tokens(query).next() == Some(query.trim()))
+        {
+            return None;
+        }
+        exact
+    };
+    // The graph vocabulary includes exact Han bigrams. A changed date or
+    // value can break a whole-sentence match without changing the subject.
+    let text = format!("{} {}", memory.canonical_key, memory.content);
+    let words = relationship_terms(&text);
+    let shared = words
+        .iter()
+        .filter(|w| terms.binary_search(w).is_ok())
+        .count();
+    let overlap = 2.0 * shared as f64 / (terms.len() + words.len()).max(1) as f64;
+    if same_code {
+        return Some(2.0 + overlap);
+    }
+    if shared >= 2 && shared * 4 >= words.len().min(terms.len()) {
+        return Some(1.0 + overlap);
+    }
+    // Keep the existing spelling-tolerant fallback for sparse matches.
+    fuzzy_context_score(&text, query).or_else(|| fuzzy_context_score(query, &memory.content))
+}
+
+// A prefix like ALPHA in ALPHA-123 is part of the identifier, not a
+// second independent term. Preserve Han runs on both sides of a code.
+fn comparison_terms(text: &str) -> Vec<String> {
+    let mut stripped = String::with_capacity(text.len());
+    let boundary = |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_');
+    for part in text.split_inclusive(boundary) {
+        if identifier_tokens(part).next().is_none() {
+            stripped.push_str(part);
+        } else {
+            stripped.push(' ');
+            if let Some(c) = part.chars().next_back().filter(|c| boundary(*c)) {
+                stripped.push(c);
+            }
+        }
+    }
+    relationship_terms(&stripped)
+}
+
+fn comparable_recent_fact(memory: &LearningMemory, at: i64, subjects: Option<&[String]>) -> bool {
+    if memory.kind != "fact"
+        || memory.review_required
+        || memory.valid_until_ms.is_some()
+        || memory.content.len() > 512
+        || !memory
+            .last_confirmed_at_ms
+            .or(memory.observed_at_ms)
+            .is_some_and(|last| (at.saturating_sub(86_400_000)..at).contains(&last))
+    {
+        return false;
+    }
+    let Some(subjects) = subjects else {
+        return true;
+    };
+    identifier_tokens(&memory.content).next().is_some()
+        && comparison_terms(&memory.content)
+            .iter()
+            .filter(|term| !term.contains(char::is_numeric) && subjects.binary_search(term).is_ok())
+            .nth(1)
+            .is_some()
+}
+
 fn related_memories(
     connection: &Connection,
     scope: &str,
     query: &str,
     limit: usize,
     selected_documents: &[i64],
+    recent_at: Option<i64>,
 ) -> Result<RelatedMemories> {
     let selected = (!selected_documents.is_empty())
         .then(|| serde_json::to_string(selected_documents))
         .transpose()?;
+    // Indexed nominations can rescue older heads outside the recency window.
+    // Do not pay for posting lookups if every head can already fit. A hint
+    // only changes scan order; scope, eligibility and actual text still apply.
+    let large_scope: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memory_heads WHERE scope=?1 LIMIT 1 OFFSET ?2)",
+        params![scope, RELATED_CANDIDATE_LIMIT as i64],
+        |row| row.get(0),
+    )?;
+    let hints = if large_scope {
+        Some(serde_json::to_string(
+            &crate::relationships::review::hints_for_query(connection, scope, query)?,
+        )?)
+    } else {
+        None
+    };
     // Reconciliation can revise an expired head. Keep the publication and
     // citation checks from audience recall, independent of the expiry clock.
     let mut statement = connection.prepare(
@@ -921,9 +1087,10 @@ fn related_memories(
                     WHERE c.memory_document_id=d.id AND c.evidence_document_id=e.document_id
                       AND c.evidence_document_id IN (SELECT value FROM json_each(?3))
                 ) END AS cites_selected
-         FROM memory_items m JOIN documents d ON d.id=m.document_id
+         FROM memory_heads h JOIN memory_items m ON m.document_id=h.document_id
+         JOIN documents d ON d.id=m.document_id
          LEFT JOIN memory_audiences a ON a.scope=d.scope
-         WHERE d.scope=?1 AND d.active=1
+         WHERE h.scope=?1 AND h.canonical_key=m.canonical_key AND d.scope=?1 AND d.active=1
            AND NOT EXISTS(SELECT 1 FROM privacy_legacy_documents l WHERE l.document_id=d.id)
            AND NOT EXISTS(SELECT 1 FROM memory_ineligible_reply_dependencies r WHERE r.memory_document_id=d.id)
            AND (a.kind IS NULL
@@ -938,11 +1105,12 @@ fn related_memories(
                             OR EXISTS(SELECT 1 FROM privacy_legacy_documents l WHERE l.document_id=ed.id)))))
            AND NOT EXISTS(SELECT 1 FROM vault_write_revisions v WHERE v.document_id=d.id)
            AND m.superseded_by IS NULL AND m.canonical_key IS NOT NULL AND length(d.body)<=32000
-         ORDER BY cites_selected DESC,m.last_confirmed_at_ms DESC,m.document_id DESC LIMIT ?2",
+         ORDER BY cites_selected DESC,d.id IN (SELECT value FROM json_each(?4)) DESC,
+                  m.last_confirmed_at_ms DESC,m.document_id DESC LIMIT ?2",
     )?;
     let mut candidates = statement
         .query_map(
-            params![scope, RELATED_CANDIDATE_LIMIT as i64 + 1, selected],
+            params![scope, RELATED_CANDIDATE_LIMIT as i64 + 1, selected, hints],
             |row| {
                 let memory = LearningMemory {
                     document_id: row.get(0)?,
@@ -965,6 +1133,16 @@ fn related_memories(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let candidate_scan_limited = candidates.len() > RELATED_CANDIDATE_LIMIT;
     candidates.truncate(RELATED_CANDIDATE_LIMIT);
+    // A language switch can remove every shared term. Offer recent,
+    // small, permanent facts only in the absence of lexical evidence.
+    // A code can be the changed property or the identity of another
+    // subject. Require two other shared terms to even invite comparison.
+    let recent_at = recent_at
+        .filter(|_| scope.starts_with("private:speaker:") && query.chars().take(8).count() == 8);
+    let subjects = (recent_at.is_some() && identifier_tokens(query).next().is_some())
+        .then(|| comparison_terms(query));
+    let mut recent = Vec::new();
+    let mut vocabulary = None;
     let mut rows = candidates
         .into_iter()
         .filter_map(|(cites_selected, memory)| {
@@ -973,20 +1151,29 @@ fn related_memories(
             if cites_selected {
                 return Some((f64::INFINITY, memory));
             }
-            // A memory's short terms are the query here: a long batch should not
-            // dilute an entity match merely because it covers several topics.
-            let score = fuzzy_context_score(
-                &format!("{} {}", memory.canonical_key, memory.content),
-                query,
-            )
-            .or_else(|| fuzzy_context_score(query, &memory.content));
-            score.map(|score| (score, memory))
+            let (terms, codes) = vocabulary
+                .get_or_insert_with(|| (relationship_terms(query), correction_codes(query)));
+            let score = related_score(query, terms, codes, selected.is_none(), &memory);
+            if let Some(score) = score {
+                return Some((score, memory));
+            }
+            if let Some(at) = recent_at
+                && recent.len() < 3
+                && comparable_recent_fact(&memory, at, subjects.as_deref())
+            {
+                recent.push((0.0, memory));
+            }
+            None
         })
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
             .then_with(|| b.1.last_confirmed_at_ms.cmp(&a.1.last_confirmed_at_ms))
     });
+    let recent_only = rows.is_empty() && !recent.is_empty();
+    if recent_only {
+        rows = recent;
+    }
     let omitted_matches = rows.len().saturating_sub(limit);
     let mut memories = Vec::new();
     // Only L2 needs to know whether it has the full citation history. Keep
@@ -1026,6 +1213,7 @@ fn related_memories(
         memories.push(memory);
     }
     Ok(RelatedMemories {
+        recent_only,
         memories,
         omitted_matches,
         candidate_scan_limited,

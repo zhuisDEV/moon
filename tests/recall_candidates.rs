@@ -558,3 +558,115 @@ fn cli_and_warm_worker_require_an_explicit_audience_and_return_identical_candida
         text
     );
 }
+
+#[test]
+fn graph_expansion_obeys_direct_hit_budget_speaker_grant_and_withdrawal() {
+    use moon::relationships::review;
+    let (_home, mut s) = setup();
+    let base = "The amber lantern marks the entrance.";
+    let peer = "Evening access is restricted to members.";
+    let head = learn(&mut s, OWNER, 1, "entry-marker", base, (base, base), None);
+    let linked = learn(
+        &mut s,
+        OWNER,
+        2,
+        "entry-hours",
+        peer,
+        (
+            "Private surrounding context. Evening access is restricted to members.",
+            peer,
+        ),
+        None,
+    );
+    let hidden = "Another speaker has a different entrance rule.";
+    learn(
+        &mut s,
+        OTHER,
+        3,
+        "entry-hours",
+        hidden,
+        (hidden, hidden),
+        None,
+    );
+    let job = review::prepare(&mut s, "l1", 1, None, 60_000, None, false).unwrap();
+    assert_eq!(job["left"]["doc_id"], head);
+    assert_eq!(job["right"]["doc_id"], linked);
+    let proposal = json!({"decision":"link","reason":"evidence_supports","basis":"explicit","kind":"related",
+        "direction":"right_to_left","left_reference":job["left"]["originals"][0]["reference"],
+        "left_quote":base,"right_reference":job["right"]["originals"][0]["reference"],"right_quote":peer});
+    let status = review::propose(
+        &mut s,
+        job["job_id"].as_i64().unwrap(),
+        job["lease_token"].as_str().unwrap(),
+        proposal,
+    )
+    .unwrap();
+    assert_eq!(status["status"], "linked");
+    assert_eq!(
+        review::prepare(&mut s, "l1", 1, None, 60_000, None, false).unwrap()["status"],
+        "idle"
+    );
+    for audience in [&[][..], &[OTHER][..], &[OWNER, OTHER][..]] {
+        let packet = s
+            .recall_candidates(&request(audience, &[("amber", false)]), None)
+            .unwrap();
+        assert!(packet.candidates.is_empty());
+    }
+    let mut req = request(&[OWNER], &[("amber", true)]);
+    for originals in [false, true] {
+        req.allow_originals = originals;
+        let packet = s.recall_candidates(&req, None).unwrap();
+        assert_budget(&packet, &req);
+        assert_eq!(packet.candidates.len(), 2);
+        assert!(packet.candidates[0].via.is_none());
+        let adjacent = &packet.candidates[1];
+        assert_eq!(adjacent.claim.document_id, linked);
+        assert!(adjacent.matched_queries.is_empty());
+        assert!(!adjacent.temporal);
+        assert!(adjacent.previous.is_empty() && adjacent.claim.citations.is_empty());
+        let via = adjacent.via.as_ref().unwrap();
+        assert_eq!(via.anchor_id, head);
+        assert_eq!((via.direction, via.kind.as_str()), ("backlink", "related"));
+        let wire = serde_json::to_string(&packet).unwrap();
+        assert!(!wire.contains("surrounding context") && !wire.contains(hidden));
+    }
+    // A direct hit keeps its own temporal grant, rank and matched queries.
+    // Only the extra link label may be sacrificed under a tight budget.
+    let mut both = request(&[OWNER], &[("amber", false), ("Evening", true)]);
+    both.limit = 2;
+    let packet = s.recall_candidates(&both, None).unwrap();
+    assert_budget(&packet, &both);
+    let second = &packet.candidates[1];
+    assert_eq!(second.claim.document_id, linked);
+    assert_eq!(second.via.as_ref().unwrap().anchor_id, head);
+    assert_eq!(second.matched_queries, vec![1]);
+    assert!(second.temporal && !second.claim.citations.is_empty());
+    both.max_chars = packet.packet_chars - 1;
+    let tight = s.recall_candidates(&both, None).unwrap();
+    assert_budget(&tight, &both);
+    assert!(tight.truncated);
+    assert_eq!(tight.candidates.len(), 2);
+    assert!(tight.candidates[1].via.is_none());
+    assert_eq!(tight.candidates[1].matched_queries, vec![1]);
+    assert!(tight.candidates[1].temporal);
+    req.limit = 1;
+    let packet = s.recall_candidates(&req, None).unwrap();
+    assert_budget(&packet, &req);
+    assert_eq!(packet.candidates.len(), 1);
+    assert_eq!(packet.candidates[0].claim.document_id, head);
+    req.limit = 8;
+    let replacement = "Entrance is open at all times.";
+    learn(
+        &mut s,
+        OWNER,
+        4,
+        "entry-hours",
+        replacement,
+        (replacement, replacement),
+        Some(linked),
+    );
+    let packet = s.recall_candidates(&req, None).unwrap();
+    assert_budget(&packet, &req);
+    assert_eq!(packet.candidates.len(), 1);
+    assert!(packet.candidates[0].via.is_none());
+}

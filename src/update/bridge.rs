@@ -162,7 +162,7 @@ fn execute(
 }
 
 // For this single bridge the schema-aware reader and backup/export commands
-// must be the 2.9.5 binary that owns the database. Opening it with the schema-25
+// must be the 2.9.5 binary that owns the database. Opening it with the candidate
 // Store before the rollback backup would refuse or prematurely migrate it.
 pub(super) fn uses_prior_reader(context: &ApplyContext) -> bool {
     context.identity.version == PRIOR && env!("CARGO_PKG_VERSION") != PRIOR

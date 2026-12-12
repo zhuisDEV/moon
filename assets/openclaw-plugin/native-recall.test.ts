@@ -184,6 +184,60 @@ Deno.test("native recall uses the explicit current request and contributes only 
   }
 });
 
+Deno.test("automaticRecall=false skips planning, prompt injection and assemble fallback", async () => {
+  for (
+    const [authorised, options] of [
+      [true, {}],
+      [false, { hostHooks: false }],
+      [false, { hooks: { allowConversationAccess: false } }],
+      [false, {
+        hooks: { allowConversationAccess: true, allowPromptInjection: false },
+      }],
+    ] as const
+  ) {
+    let planned = 0;
+    const f = fixture({
+      ...options,
+      pluginConfig: { automaticRecall: false },
+      judge: (input) => {
+        planned++;
+        return fixtureJudgement(input);
+      },
+    });
+    try {
+      equal(f.hooks.has("before_prompt_build"), authorised);
+      if (authorised) {
+        equal(await f.prepare(), undefined);
+        // A refused grant must not inject a clarification or fall back to a
+        // public search when the answering agent controls lookup.
+        equal(
+          await f.prepare(event, {
+            ...context,
+            channel: "discord",
+            assertMemoryAudienceCurrent() {
+              throw new Error("expired");
+            },
+          }),
+          undefined,
+        );
+      } else {
+        assert(f.errors.some((message) => message.includes("cannot bind")));
+      }
+      const messages = [{ role: "user", content: event.currentUserMessage }];
+      const result = await f.engine.assemble({
+        runtimeSettings: assembleModel,
+        sessionKey: context.sessionKey,
+        messages,
+      });
+      assert(result.messages === messages);
+      equal(planned, 0);
+      equal(f.calls, []);
+    } finally {
+      await f.service.stop();
+    }
+  }
+});
+
 Deno.test("recall keeps assemble fallback when hooks or explicit permission are unavailable", async () => {
   for (
     const options of [
@@ -1940,5 +1994,138 @@ Deno.test("an absent model route and an invalid selector cannot disclose stored 
     assert(!f.errors.join(" ").includes(packet));
   } finally {
     await f.service.stop();
+  }
+});
+
+Deno.test("a graph peer requires a direct anchor, no extra original grant and verified link labels", async () => {
+  const via = {
+    anchor_id: 7,
+    direction: "backlink",
+    kind: "contradicts",
+    basis: "inferred",
+    disposition: "unresolved",
+  };
+  for (
+    const variant of [
+      "valid",
+      "missing",
+      "extra",
+      "temporal",
+      "contradiction",
+      "reversed",
+      "direct",
+      "peer-only",
+    ]
+  ) {
+    const base = envelope();
+    const peer = {
+      ...base.candidates[0],
+      document_id: 12,
+      content: "A different report",
+      matched_queries: variant === "direct" ? [0] : [],
+      temporal: variant === "temporal",
+      via: {
+        ...via,
+        ...(variant === "missing" ? { anchor_id: 99 } : {}),
+        ...(variant === "extra" ? { unverified: "secret" } : {}),
+        ...(variant === "contradiction" ? { disposition: "supported" } : {}),
+      },
+    };
+    const result = {
+      ...base,
+      memory_count: 2,
+      candidates: [...base.candidates, peer],
+    };
+    const f = fixture({
+      judge: (input) =>
+        input.candidates && variant === "peer-only"
+          ? { ids: ["m12"] }
+          : input.candidates && variant === "reversed"
+          ? { ids: ["m12", "m7"] }
+          : fixtureJudgement(input),
+      result: () => ({ code: 0, stdout: JSON.stringify(result), stderr: "" }),
+    });
+    try {
+      const context = await f.prepare() as
+        | { prependContext?: string }
+        | undefined;
+      if (["valid", "direct", "peer-only", "reversed"].includes(variant)) {
+        assert(context?.prependContext?.includes(peer.content));
+        equal(
+          context?.prependContext?.includes(packet),
+          variant !== "peer-only",
+        );
+        equal(
+          context?.prependContext?.includes("inferred"),
+          variant !== "peer-only",
+        );
+      } else {
+        assert(!context?.prependContext?.includes(peer.content));
+      }
+    } finally {
+      await f.service.stop();
+    }
+  }
+});
+
+Deno.test("final rendering honours selector priority and keeps selected disagreements together", async () => {
+  const maxChars = 750;
+  const base = envelope("The amber ferry runs every day.");
+  const anchor = base.candidates[0];
+  // All three fit the retrieval packet. Escaping markup for the final prompt
+  // leaves room for two short records or the timetable with one short record.
+  const timetable = {
+    ...anchor,
+    document_id: 8,
+    content: "The amber timetable contains " + "<dock>".repeat(18),
+  };
+  for (
+    const [kind, ids, expected] of [
+      ["qualifies", ["m12", "m8", "m7"], ["m7", "m12"]],
+      ["contradicts", ["m7", "m12", "m8"], ["m7", "m12"]],
+      ["contradicts", ["m8", "m12", "m7"], ["m8"]],
+    ] as const
+  ) {
+    const peer = {
+      ...anchor,
+      document_id: 12,
+      content: "The ferry does not run on Fridays.",
+      matched_queries: [],
+      via: {
+        anchor_id: 7,
+        direction: "backlink",
+        kind,
+        basis: "inferred",
+        disposition: kind === "contradicts" ? "unresolved" : "supported",
+      },
+    };
+    const candidates = [anchor, timetable, peer];
+    const packet_chars = Array.from(JSON.stringify(candidates)).length;
+    assert(packet_chars <= maxChars);
+    const f = fixture({
+      pluginConfig: { maxChars, limit: 3 },
+      judge: (input) => input.candidates ? { ids } : fixtureJudgement(input),
+      result: (argv) => ({
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify(
+          argv.includes("recall-candidates")
+            ? { ...base, candidates, memory_count: 3, packet_chars }
+            : { updated: true },
+        ),
+      }),
+    });
+    try {
+      const result = await f.prepare() as { prependContext?: string };
+      const rendered = result?.prependContext;
+      assert(rendered && Array.from(rendered).length <= maxChars);
+      const rows = rendered.split("\n").filter((line) => line.startsWith("{"))
+        .map((line) => JSON.parse(line));
+      equal(rows.map((row) => row.id), expected);
+      if (rows.length === 2) equal(rows[1].source.via, peer.via);
+      else assert(!rendered.includes("via") && !rendered.includes("<dock>"));
+    } finally {
+      await f.service.stop();
+    }
   }
 });

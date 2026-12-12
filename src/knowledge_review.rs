@@ -150,6 +150,15 @@ impl Store {
             return Ok(json!({"status":"idle"}));
         };
         let evidence = packet(&tx, &job, &scope)?;
+        if evidence.is_some()
+            && !crate::learning::budget::claim(
+                &tx,
+                self.worker_budget,
+                crate::learning::budget::Kind::Review,
+            )?
+        {
+            return Ok(crate::learning::budget::exhausted());
+        }
         let token = format!("{:032x}", rand::random::<u128>());
         let fingerprint = sha256_hex(&serde_json::to_string(&evidence)?);
         tx.execute("INSERT INTO knowledge_review_attempts(job_id,occurrence,lease_token,lease_until_ms,packet_hash,status)

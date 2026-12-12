@@ -1657,6 +1657,71 @@ fn concurrent_distillation_keeps_one_active_canonical_head() {
 }
 
 #[test]
+fn schema_28_rolls_back_call_ledger_and_keeps_existing_discovery_work() {
+    let home = tempfile::tempdir().unwrap();
+    let mut store = open_store(&home);
+    let database = store.path().to_path_buf();
+    let record = store
+        .publish_memory(
+            "discord:10000000000000001",
+            "fact",
+            "Silver creek opens in July.",
+            None,
+        )
+        .unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(&database).unwrap();
+    let (undo_calls, _) = include_str!("fixtures/pre_graph_schema.sql")
+        .split_once("-- End of schema 27 fixture.")
+        .unwrap();
+    db.execute_batch(undo_calls).unwrap();
+    db.execute_batch(
+        "UPDATE relationship_discovery SET audit_checked=9;
+         CREATE TRIGGER fail_calls BEFORE INSERT ON schema_migrations WHEN NEW.version=28
+         BEGIN SELECT RAISE(ABORT,'synthetic migration failure'); END;",
+    )
+    .unwrap();
+    assert!(Store::open_existing(&database, 64).is_err());
+    assert!(Store::open(&database, 64).is_err());
+    let scalar = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(scalar("PRAGMA user_version"), 27);
+    assert_eq!(scalar("SELECT max(version) FROM schema_migrations"), 27);
+    assert_eq!(
+        scalar("SELECT count(*) FROM sqlite_schema WHERE name='learning_daily_calls'"),
+        0
+    );
+    db.execute_batch("DROP TRIGGER fail_calls").unwrap();
+    let store = Store::open(&database, 64).unwrap();
+    assert_eq!(
+        scalar("SELECT audit_checked FROM relationship_discovery"),
+        9
+    );
+    assert_eq!(
+        scalar("SELECT document_id FROM relationship_pending"),
+        record["document_id"].as_i64().unwrap()
+    );
+    assert_eq!(scalar("SELECT count(*) FROM learning_daily_calls"), 0);
+    db.execute(
+        "INSERT INTO learning_daily_calls VALUES('2026-12-12','links',2,1)",
+        [],
+    )
+    .unwrap();
+    drop(store);
+    let reopened = Store::open(&database, 64).unwrap();
+    assert_eq!(
+        reopened.health().unwrap().schema_version,
+        moon::store::SCHEMA_VERSION
+    );
+    assert_eq!(
+        scalar(
+            "SELECT count(*) FROM learning_daily_calls
+        WHERE day='2026-12-12' AND kind='links' AND calls=2 AND fallbacks=1"
+        ),
+        1
+    );
+}
+
+#[test]
 fn schema_four_migrates_transactionally_to_auto_embedding_schema() {
     let temp = tempfile::tempdir().expect("tempdir");
     let database = temp.path().join("moon.sqlite");

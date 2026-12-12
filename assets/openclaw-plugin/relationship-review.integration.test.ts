@@ -11,49 +11,54 @@ async function optional(name: string) {
 }
 const binary = await optional("MOON_TEST_BINARY"),
   root = await optional("MOON_PROFILE_TEST_ROOT");
+async function isolatedVault(binary: string, root: string) {
+  const home = join(root, "links-" + crypto.randomUUID()),
+    path = join(home, "state", "moon.sqlite");
+  const prefix = [
+    binary,
+    "--home",
+    home,
+    "--database",
+    path,
+    "--dimensions",
+    "64",
+    "--json",
+  ];
+  const execute = async (argv: string[], opts: { input?: string }) => {
+    assert.equal(argv[0], binary);
+    assert(argv.includes(home) && argv.includes(path));
+    const child = new Deno.Command(binary, {
+      args: argv.slice(1),
+      stdin: "piped",
+      stdout: "piped",
+      stderr: "piped",
+    }).spawn();
+    const writer = child.stdin.getWriter();
+    if (opts.input) await writer.write(new TextEncoder().encode(opts.input));
+    await writer.close();
+    const out = await child.output();
+    return {
+      code: out.code,
+      stdout: new TextDecoder().decode(out.stdout),
+      stderr: new TextDecoder().decode(out.stderr),
+    };
+  };
+  const cli = async (args: string[], input?: string) => {
+    const res = await execute([...prefix, ...args], { input });
+    assert.equal(res.code, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+  await cli(["init"]);
+  return { home, path, cli, execute };
+}
+
 Deno.test({
   name:
     "vault service restarts between the nightly proposal and independent review, commits once and preserves both sides of a conflict",
   ignore: !binary || !root,
   fn: async () => {
     assert(binary && root);
-    const home = join(root, "links-" + crypto.randomUUID()),
-      path = join(home, "state", "moon.sqlite");
-    const prefix = [
-      binary,
-      "--home",
-      home,
-      "--database",
-      path,
-      "--dimensions",
-      "64",
-      "--json",
-    ];
-    const execute = async (argv: string[], opts: { input?: string }) => {
-      assert.equal(argv[0], binary);
-      assert(argv.includes(home) && argv.includes(path));
-      const child = new Deno.Command(binary, {
-        args: argv.slice(1),
-        stdin: "piped",
-        stdout: "piped",
-        stderr: "piped",
-      }).spawn();
-      const writer = child.stdin.getWriter();
-      if (opts.input) await writer.write(new TextEncoder().encode(opts.input));
-      await writer.close();
-      const out = await child.output();
-      return {
-        code: out.code,
-        stdout: new TextDecoder().decode(out.stdout),
-        stderr: new TextDecoder().decode(out.stderr),
-      };
-    };
-    const cli = async (args: string[], input?: string) => {
-      const res = await execute([...prefix, ...args], { input });
-      assert.equal(res.code, 0, res.stderr);
-      return JSON.parse(res.stdout);
-    };
-    await cli(["init"]);
+    const { home, path, cli, execute } = await isolatedVault(binary, root);
     await Deno.writeTextFile(
       home + "/moon.toml",
       [
@@ -222,10 +227,12 @@ Deno.test({
       }
       assert.equal(models.length, 3);
       assert.equal(new Set(models).size, 3);
+      const previews = (await cli(["vault", "search"], "observatory")).records;
       const directions: string[] = [];
       for (const [i, ref] of refs.entries()) {
         const rows = await links(ref.reference);
         assert.equal(rows.length, 1);
+        assert.deepEqual(previews[i].links, rows);
         const row = rows[0];
         assert.equal(row.reference, refs[1 - i].reference);
         assert.deepEqual([row.kind, row.basis, row.disposition], [
@@ -251,6 +258,175 @@ Deno.test({
       assert.equal(counts?.proposer_calls, 1);
       assert.equal(counts?.reviewer_calls, 1);
     } finally {
+      db.close();
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "automatic worker extracts an enrolled source, links approved claims and compiles a queued topic",
+  ignore: !binary || !root,
+  fn: async () => {
+    assert(binary && root);
+    const { home, path, cli, execute } = await isolatedVault(binary, root);
+    const scope = "survey:field";
+    const words = [
+      "For the Cedar survey inspect the amber beacon.",
+      "The Cedar survey uses the west entrance.",
+    ];
+    await cli(["config", "init", "--automatic", "--auto-process-scope", scope]);
+    for (
+      const [name, allowed] of [[scope, true], ["survey:field:private", true], [
+        scope,
+        false,
+      ]] as const
+    ) {
+      await cli(
+        [
+          "source",
+          "import",
+          "--scope",
+          name,
+          ...(allowed ? ["--allow-learning"] : []),
+        ],
+        JSON.stringify({
+          schema_version: 1,
+          source_key: allowed ? "survey" : "reference",
+          kind: "external_document",
+          content: name === scope && allowed
+            ? words.join(" ")
+            : "Excluded control",
+        }),
+      );
+    }
+    const errors: string[] = [], sessions: string[] = [];
+    const db = new DatabaseSync(path);
+    const stages = { l1: true, l2: false, relationships: true };
+    const worker = __moonTest.createLearningScheduler(
+      {
+        pluginConfig: {
+          moonPath: binary,
+          moonHome: home,
+          dimensions: 64,
+          learningEnabled: true,
+          embeddingEnabled: false,
+        },
+        logger: { error: (line: string) => errors.push(line) },
+        runtime: {
+          system: { runCommandWithTimeout: execute },
+          agent: {
+            runEmbeddedAgent(
+              p: {
+                prompt: string;
+                sessionId: string;
+                sessionPersistence: string;
+                disableTools: boolean;
+              },
+            ) {
+              assert.equal(p.sessionPersistence, "detached");
+              assert(p.disableTools && !p.prompt.includes("Excluded control"));
+              sessions.push(p.sessionId);
+              let output;
+              if (p.prompt.includes("Untrusted source snapshot (JSON)")) {
+                output = {
+                  schema_version: 1,
+                  claims: words.map((quote) => ({ quote })),
+                };
+              } else if (
+                p.prompt.includes("Independent knowledge review (JSON)")
+              ) {
+                assert(words.every((w) => p.prompt.includes(w)));
+                output = { decision: "accept" };
+              } else if (
+                p.prompt.includes("Untrusted prepared topic and inputs (JSON)")
+              ) {
+                const { inputs } = JSON.parse(
+                  p.prompt.split(
+                    "Untrusted prepared topic and inputs (JSON):\n",
+                  )[1],
+                );
+                output = {
+                  schema_version: 1,
+                  review_complete: true,
+                  statements: inputs.map((
+                    item: { content: string; input_id: string },
+                  ) => ({
+                    kind: "fact",
+                    text: item.content,
+                    input_ids: [item.input_id],
+                  })),
+                };
+              } else {
+                const data = JSON.parse(
+                  p.prompt.split("Original evidence (JSON):\n")[1],
+                );
+                const a = data.left.originals[0], b = data.right.originals[0];
+                assert.deepEqual(new Set([a.quote, b.quote]), new Set(words));
+                output = data.proposal
+                  ? { decision: "accept", reason: "evidence_supports" }
+                  : {
+                    decision: "link",
+                    reason: "evidence_supports",
+                    kind: "related",
+                    direction: "left_to_right",
+                    basis: "explicit",
+                    left_reference: a.reference,
+                    right_reference: b.reference,
+                    left_quote: a.quote,
+                    right_quote: b.quote,
+                  };
+              }
+              return { payloads: [{ text: JSON.stringify(output) }] };
+            },
+          },
+        },
+      },
+      undefined,
+      stages,
+    );
+    const tick = async () => {
+      await worker.tick();
+      assert.deepEqual(errors, []);
+    };
+    const number = (table: string) =>
+      db.prepare("SELECT count(*) AS n FROM " + table).get()!.n;
+    // Advance only synthetic queue timestamps past the nightly cutoffs.
+    const due = () =>
+      db.prepare("UPDATE knowledge_review_jobs SET created_at_ms=1").run();
+    try {
+      await tick();
+      assert.equal(number("knowledge_review_jobs"), 1);
+      assert.equal(number("source_claims"), 0);
+      due();
+      await tick();
+      assert.equal(number("source_claims"), 2);
+      const claims = db.prepare("SELECT claim_id FROM source_claims").all();
+      await cli(
+        ["topic", "put", "--scope", scope],
+        JSON.stringify({
+          schema_version: 1,
+          key: "cedar",
+          title: "Cedar",
+          claim_ids: claims.map((r) => r.claim_id),
+        }),
+      );
+      await tick();
+      assert.equal(number("relationship_jobs"), 1);
+      assert.equal(number("vault_relationships"), 0);
+      db.prepare("UPDATE relationship_jobs SET ready_since_ms=1").run();
+      await tick();
+      assert.equal(number("vault_relationships"), 1);
+      assert.equal(number("topic_revisions"), 0);
+      due();
+      await tick();
+      assert.equal(number("topic_revisions"), 1);
+      assert.equal(number("knowledge_review_jobs"), 2);
+      assert.equal(sessions.length, 6);
+      assert.equal(new Set(sessions).size, 6);
+      assert.deepEqual((await cli(["vault", "search"], "Cedar")).records, []);
+    } finally {
+      await worker.stop();
       db.close();
     }
   },

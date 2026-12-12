@@ -339,6 +339,30 @@ Deno.test("public links require a reviewed direction, both public citations and 
     reference: other,
     citations,
   };
+  const matches = { records: [{ ...hit, links: [link] }] };
+  const search = register("legacy", () => success(matches)).create(
+    "moon_search",
+  )!;
+  assert.deepEqual(
+    (await search.execute("call", { query: "tide" })).details,
+    matches,
+  );
+  for (
+    const links of [
+      [link, link, link],
+      [{ ...link, disposition: "supported" }],
+      [{ ...link, citations: [...citations].reverse() }],
+    ]
+  ) {
+    const malformed = register(
+      "legacy",
+      () => success({ records: [{ ...hit, links }] }),
+    ).create("moon_search")!;
+    await assert.rejects(
+      malformed.execute("call", { query: "tide" }),
+      /invalid public vault result/,
+    );
+  }
   const host = register("legacy", (args) => {
     assert.deepEqual(args.slice(-4), [
       "vault",

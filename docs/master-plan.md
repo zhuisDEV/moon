@@ -21,17 +21,27 @@ weekly category and topic review, and scoped offline audit bundles.
 [Public tools](public-vault.md) · [Writes and recovery](vault-writes.md) ·
 [Weekly review](vault-weekly.md) · [Offline audit](vault-audit.md)
 
+The [automatic workflow](learning.md#automatic-learning-and-graph-maintenance)
+added on 12 December 2026 lets the agent learn from verified turns, process
+approved source and topic queues, discover and judge connections and organise
+the graph without manual filing. Private access and publication remain separate
+decisions. The operator can choose on-demand lookup while retaining
+accepted-turn learning. New automatic profiles reserve separate
+[daily allowances](learning.md#daily-model-reservations) and require a second
+judgement before proposed links reach readers. See the
+[capacity results](vault-capacity.md) for the measured trade-offs.
+
 ### What Moon borrows from Obsidian
 
 Both designs let a reader open a record, follow its connections and return to
 its sources. Their everyday workflows differ.
 
-|                                 | Obsidian's core workflow                                                                          | Moon's vault design                                                                                                           |
-| ------------------------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Storage and editing             | A person edits Markdown files in a local vault. Other editors can open the same files.            | Agents use Moon to read and revise SQLite records. Each change retains its evidence and history.                              |
-| Connections                     | The author links notes. Obsidian displays backlinks and finds unlinked mentions of a note's name. | L1 judges straightforward relationships. Nightly L2 checks difficult links. Both directions refer to one recorded judgement.  |
-| Finding knowledge               | A reader browses notes, follows links or searches the vault.                                      | The answering agent searches when prior knowledge matters and opens the permitted evidence.                                   |
-| Building and auditing knowledge | The author organises the collection and revises notes.                                            | Moon reviews its categories and explanations weekly. A human can download a scoped snapshot for an independent monthly audit. |
+|                                 | Obsidian's core workflow                                                                          | Moon's vault design                                                                                                             |
+| ------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Storage and editing             | A person edits Markdown files in a local vault. Other editors can open the same files.            | Agents use Moon to read and revise SQLite records. Each change retains its evidence and history.                                |
+| Connections                     | The author links notes. Obsidian displays backlinks and finds unlinked mentions of a note's name. | L1 proposes relationships. Nightly L2 checks all proposals in the automatic preset. Both directions refer to one reviewed link. |
+| Finding knowledge               | A reader browses notes, follows links or searches the vault.                                      | The answering agent searches when prior knowledge matters and opens the permitted evidence.                                     |
+| Building and auditing knowledge | The author organises the collection and revises notes.                                            | Moon reviews its categories and explanations weekly. A human can download a scoped snapshot for an independent monthly audit.   |
 
 [Obsidian storage](https://help.obsidian.md/Files+and+folders/How+Obsidian+stores+data)
 · [Obsidian backlinks](https://help.obsidian.md/plugins/backlinks)
@@ -42,11 +52,12 @@ its sources. Their everyday workflows differ.
   uses its built-in context engine. The answering agent decides when it needs
   prior knowledge and can consult Moon without the user asking for a search. A
   self-contained request can go straight to the answer.
-- **Vault with the Moon context engine** is a supported opt-in. It adds
-  automatic selection of relevant memories before an eligible reply. This can
-  help when the agent would otherwise overlook a past decision, at the cost of
-  extra work before the answer. Both setups use the same records, citations,
-  access rules and learning jobs.
+- **Vault with the Moon context engine** is a supported opt-in. It admits
+  verified turns for learning. With `automaticRecall` enabled it can also select
+  relevant memories before an eligible reply. This can help when the agent would
+  otherwise overlook a past decision, at the cost of extra work before the
+  answer. Both setups use the same records, citations, access rules and learning
+  jobs.
 
 Keep the existing engine working for its users while vault development takes
 priority. Once the vault meets the success criteria below, compare the two

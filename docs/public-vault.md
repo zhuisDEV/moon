@@ -11,6 +11,12 @@ SQLite vault. Pair the binary and plugin from the same checkout. The signed
 | `moon_links`  | `{"reference":"<public reference>"}`                  | Up to 16 reviewed connections, with direction, basis, disposition and two cited public originals. A missing or withdrawn reference returns `{"links":[]}`. |
 | `moon_browse` | `{"query":"station handover"}`                        | Up to five categories with eligible public members. Use the returned `next_after` as `after` to read another page.                                         |
 
+A match may also contain up to two reviewed public `links`. The links use the
+same fields as [explicit traversal](vault-links.md), including direction,
+inference or uncertainty and both exact citations. The bounded sample favours
+unresolved differences. It leaves lexical ranking unchanged. Use `moon_links`
+for a wider view and keep any disagreement visible in the answer.
+
 Use search when an answer depends on a saved public decision, procedure or fact.
 Open the matching record before quoting it or relying on a condition that might
 fall outside the excerpt. Cite the returned reference. If search returns an
@@ -65,7 +71,10 @@ profile can also opt into
 A profile that explicitly selects the `moon` context engine can use the same
 tools on the same database. That selection additionally enables the existing
 engine lifecycle for automatic recall and learning according to the profile's
-settings. The public tools keep their public scope under either engine.
+settings. The public tools keep their public scope under either engine. With
+`automaticRecall: false` the Moon engine can keep verified turn intake while
+leaving lookup to the answering agent.
+[Automatic setup](learning.md#automatic-learning-and-graph-maintenance)
 
 ## Reproduce on the stock Gateway
 

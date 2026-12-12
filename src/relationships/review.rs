@@ -10,8 +10,13 @@ use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::cmp::Reverse;
-use std::collections::BTreeSet;
+mod audit;
+mod discovery;
+#[cfg(test)]
+fn discover(tx: &Transaction<'_>, now: i64) -> Result<()> {
+    discovery::discover(tx, now, false)
+}
+pub(crate) use discovery::hints_for_query;
 
 fn digest(value: &impl Serialize) -> Result<String> {
     Ok(sha256_hex(&serde_json::to_string(value)?))
@@ -32,7 +37,7 @@ impl Pair {
         let (Some(left), Some(right)) = (endpoint(tx, left)?, endpoint(tx, right)?) else {
             return Ok(None);
         };
-        if left.scope != right.scope {
+        if !left.compatible(&right) {
             return Ok(None);
         }
         let hash = pair_hash(&left.revision, &right.revision)?;
@@ -44,118 +49,6 @@ impl Pair {
             .iter()
             .any(|e| matches!(e.kind.as_str(), "source_claim" | "topic_summary"))
     }
-}
-
-// Never run an unbounded text query while holding the write transaction. The
-// scope/id index supplies at most 16 earlier records per anchor. The first two
-// advance a persistent rotation, so even zero-overlap pairs can reach a model.
-// A separate sample of strong lexical matches accelerates older related pairs.
-fn words(text: &str) -> BTreeSet<String> {
-    text.chars()
-        .take(512)
-        .collect::<String>()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| (2..=64).contains(&w.len()))
-        .map(str::to_lowercase)
-        .collect()
-}
-fn neighbours(tx: &Transaction<'_>, right: &Endpoint) -> Result<BTreeSet<i64>> {
-    let before:i64=tx.query_row(
-        "SELECT coalesce((SELECT before_id FROM relationship_discovery_windows WHERE document_id=?1),?1)",
-        [right.doc_id],|r|r.get(0))?;
-    let mut stmt=tx.prepare_cached("WITH window AS MATERIALIZED (
-        SELECT id,substr(body,1,512) AS sample FROM documents WHERE active=1
-          AND source_kind IN ('memory','source_claim','topic_summary') AND scope=?1 AND id<?2
-        ORDER BY id DESC LIMIT 16)
-        SELECT id,CASE WHEN EXISTS(SELECT 1 FROM relationship_candidates v WHERE v.document_id=window.id)
-            THEN sample END FROM window ORDER BY id DESC")?;
-    let rows = stmt
-        .query_map(params![right.scope, before], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut result = BTreeSet::new();
-    let anchor_words = words(&right.text);
-    let mut lexical = Vec::new();
-    for (index, (id, sample)) in rows.iter().enumerate() {
-        let Some(sample) = sample else {
-            continue;
-        };
-        if index < 2 {
-            result.insert(*id);
-        }
-        let score = words(sample).intersection(&anchor_words).count();
-        if score > 0 {
-            lexical.push((Reverse(score), *id));
-        }
-    }
-    lexical.sort_unstable();
-    result.extend(lexical.into_iter().take(4).map(|(_, id)| id));
-    if !rows.is_empty() || before != right.doc_id {
-        let next = if rows.len() > 2 {
-            rows[1].0
-        } else {
-            right.doc_id
-        };
-        tx.execute(
-            "INSERT INTO relationship_discovery_windows(document_id,before_id) VALUES(?1,?2)
-            ON CONFLICT(document_id) DO UPDATE SET before_id=excluded.before_id",
-            params![right.doc_id, next],
-        )?;
-    }
-    Ok(result)
-}
-
-fn discover(tx: &Transaction<'_>, now: i64) -> Result<()> {
-    let (cursor, last_seen, completed_at): (i64, i64, i64) = tx.query_row(
-        "SELECT last_id,last_seen_id,completed_at_ms FROM relationship_discovery",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let newest:i64=tx.query_row(
-        "SELECT coalesce(max(id),0) FROM documents WHERE active=1 AND source_kind IN ('memory','source_claim','topic_summary')",
-        [], |r|r.get(0))?;
-    if cursor == 0 && newest == last_seen && now.saturating_sub(completed_at) < 60_000 {
-        return Ok(());
-    }
-    let ids = tx.prepare(
-        "SELECT id FROM documents WHERE id>?1 AND active=1 AND source_kind IN ('memory','source_claim','topic_summary')
-         ORDER BY id LIMIT 8"
-    )?.query_map([cursor], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for &id in &ids {
-        let Some(right) = endpoint(tx, id)? else {
-            continue;
-        };
-        for other in neighbours(tx, &right)? {
-            let Some(left) = endpoint(tx, other)? else {
-                continue;
-            };
-            if left.scope != right.scope {
-                continue;
-            }
-            let hash = pair_hash(&left.revision, &right.revision)?;
-            let derived = matches!(left.kind.as_str(), "source_claim" | "topic_summary")
-                || matches!(right.kind.as_str(), "source_claim" | "topic_summary");
-            tx.execute(
-                "INSERT INTO relationship_jobs(left_id,right_id,snapshot_hash,state,ready_since_ms)
-                VALUES(?1,?2,?3,?4,?5) ON CONFLICT(left_id,right_id,snapshot_hash) DO NOTHING",
-                params![other, id, hash, if derived { "l2" } else { "l1" }, now],
-            )?;
-        }
-    }
-    // A completed sweep restarts on the next poll, allowing a new generation
-    // of an older source or a new citation on an existing head to be nominated.
-    let next = if ids.len() == 8 {
-        *ids.last().unwrap()
-    } else {
-        0
-    };
-    tx.execute(
-        "UPDATE relationship_discovery SET last_id=?1,last_seen_id=?2,
-        completed_at_ms=CASE WHEN ?1=0 THEN ?3 ELSE completed_at_ms END",
-        params![next, newest, now],
-    )?;
-    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -336,6 +229,22 @@ fn idle() -> Value {
     json!({"status":"idle"})
 }
 
+// Most queued jobs are ready. Starting with the availability index makes
+// SQLite sort the entire backlog for one lease. Walk the chosen order instead,
+// skipping the few leased or delayed pairs on the way to the first ready job.
+fn l1_candidate_sql(oldest: bool) -> String {
+    let (index, order) = if oldest {
+        ("graph_oldest", "ready_since_ms,id")
+    } else {
+        ("graph_priority", "priority DESC,ready_since_ms,id")
+    };
+    format!(
+        "SELECT id,left_id,right_id,snapshot_hash,state,proposal_json,proposal_hash
+         FROM relationship_jobs INDEXED BY {index}
+         WHERE state='l1' AND available_at_ms<=?1 ORDER BY {order} LIMIT 1"
+    )
+}
+
 pub fn prepare(
     store: &mut Store,
     stage: &str,
@@ -381,18 +290,27 @@ pub fn prepare(
     }
     // Bound revalidation as well as discovery. If many withdrawn records are
     // waiting, subsequent polls continue past the tombstoned jobs.
-    let mut discovered = false;
+    if night.is_none() || l2_only {
+        discovery::discover(&tx, now, store.worker_budget.is_some())?;
+    }
+    let mut discovered = night.is_none() || l2_only;
     for _ in 0..10 {
         let candidate = if let Some(date) = night {
             next_nightly(&tx, date, before_ms.unwrap_or(now), now, l2_only)?
         } else {
-            tx.query_row("SELECT id,left_id,right_id,snapshot_hash,state,proposal_json,proposal_hash
-                FROM relationship_jobs WHERE state='l1' AND available_at_ms<=?1 ORDER BY ready_since_ms,id LIMIT 1",
-                [now],job_row).optional()?
+            // Reserve every fourth claim for the oldest ready pair.
+            let oldest: bool = tx.query_row(
+                "SELECT l1_claims%4=3 FROM relationship_discovery",
+                [],
+                |r| r.get(0),
+            )?;
+            tx.prepare_cached(&l1_candidate_sql(oldest))?
+                .query_row([now], job_row)
+                .optional()?
         };
         let Some(job) = candidate else {
             if !discovered {
-                discover(&tx, now)?;
+                discovery::discover(&tx, now, store.worker_budget.is_some())?;
                 discovered = true;
                 continue;
             }
@@ -411,6 +329,7 @@ pub fn prepare(
         }
         let Some(pair) = Pair::load(&tx, job.left, job.right)?.filter(|p| p.hash == job.hash)
         else {
+            audit::nominate_successors(&tx, &job, now)?;
             stale(&tx, job.id)?;
             continue;
         };
@@ -422,19 +341,26 @@ pub fn prepare(
         };
         let mut packet = json!({"status":"prepared","phase":phase,"job_id":job.id,"lease_token":token,"left":pair.left,"right":pair.right});
         if phase == "review" {
-            let saved: SavedLink = serde_json::from_str(
-                job.proposal
-                    .as_deref()
-                    .context("missing pending proposal")?,
-            )?;
-            let proposal = saved.proposal(&pair)?;
-            let bound = digest(&(&pair.hash, &proposal))?;
-            ensure!(
-                Some(&bound) == job.proposal_hash.as_ref(),
-                "stored relationship proposal mismatch"
-            );
+            let Some((_, proposal)) = job.verified_proposal(&pair) else {
+                // Reject only this stored snapshot. A damaged proposal must
+                // neither consume a model slot nor block a healthy neighbour.
+                stale(&tx, job.id)?;
+                continue;
+            };
             packet["proposal"] = proposal;
-            packet["proposal_hash"] = json!(bound);
+            packet["proposal_hash"] = json!(job.proposal_hash);
+        }
+        use crate::learning::budget::{self, Kind};
+        let kind = if night.is_some() {
+            Kind::Review
+        } else {
+            Kind::Links
+        };
+        if !budget::claim(&tx, store.worker_budget, kind)? {
+            // Keep indexing and retiring invalid work after today's quota is
+            // spent. Neither the lease nor its attempt counter has changed.
+            tx.commit()?;
+            return Ok(budget::exhausted());
         }
         tx.execute(
             "UPDATE relationship_jobs SET lease_token=?2,lease_night=?3,available_at_ms=?4,
@@ -447,6 +373,12 @@ pub fn prepare(
                 VALUES(?1,?2,?3,?4) ON CONFLICT(occurrence,job_id) DO UPDATE SET
                 proposer_calls=proposer_calls+excluded.proposer_calls,reviewer_calls=reviewer_calls+excluded.reviewer_calls",
                 params![date,job.id,phase=="propose",phase=="review"])?;
+        }
+        if night.is_none() {
+            tx.execute(
+                "UPDATE relationship_discovery SET l1_claims=l1_claims+1",
+                [],
+            )?;
         }
         tx.commit()?;
         return Ok(packet);
@@ -474,27 +406,42 @@ fn next_nightly(
     if ongoing.is_some() {
         return Ok(ongoing);
     }
-    let room: bool = tx.query_row(
-        "SELECT (SELECT count(*) FROM relationship_night_jobs WHERE occurrence=?1)
-        < pair_limit FROM relationship_nights WHERE occurrence=?1",
+    let (used, limit): (u32, u32) = tx.query_row(
+        "SELECT (SELECT count(*) FROM relationship_night_jobs WHERE occurrence=?1),
+        pair_limit FROM relationship_nights WHERE occurrence=?1",
         [date],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if !room {
+    if used >= limit {
         return Ok(None);
     }
     // The admission index orders NULL first, then the oldest prior night. A
     // repeatedly deferred or interrupted pair can never consume every turn.
-    let (index, states) = if l2_only {
-        ("relationship_jobs_all_order", "'l1','l2','review'")
+    // Reserve the first slot in each group of four for the oldest eligible
+    // job. Rank the others by evidence signals within the same prior night.
+    let (chronological, ranked, states) = if l2_only {
+        (
+            "relationship_jobs_all_order",
+            "graph_all_priority",
+            "'l1','l2','review'",
+        )
     } else {
-        ("relationship_jobs_nightly_order", "'l2','review'")
+        (
+            "relationship_jobs_nightly_order",
+            "graph_night_priority",
+            "'l2','review'",
+        )
+    };
+    let (index, order) = if used.is_multiple_of(4) {
+        (chronological, "last_night,ready_since_ms,id")
+    } else {
+        (ranked, "last_night,priority DESC,ready_since_ms,id")
     };
     let sql = format!(
         "SELECT id,left_id,right_id,snapshot_hash,state,proposal_json,proposal_hash
         FROM relationship_jobs INDEXED BY {index} WHERE state IN ({states}) AND available_at_ms<=?2
         AND ready_since_ms<=?3 AND (last_night IS NULL OR last_night<?1)
-        ORDER BY last_night,ready_since_ms,id LIMIT 1"
+        ORDER BY {order} LIMIT 1"
     );
     Ok(tx
         .query_row(&sql, params![date, now, cutoff], job_row)
@@ -510,6 +457,19 @@ struct Job {
     proposal: Option<String>,
     proposal_hash: Option<String>,
 }
+
+impl Job {
+    // All inputs are already in memory. SQL failures must still propagate.
+    fn verified_proposal(&self, pair: &Pair) -> Option<(SavedLink, Value)> {
+        let saved: SavedLink = serde_json::from_str(self.proposal.as_deref()?).ok()?;
+        let verified =
+            SavedLink::capture(saved.materialise(pair).ok()?, saved.reason, pair).ok()?;
+        let proposal = verified.proposal(pair).ok()?;
+        let hash = digest(&(&pair.hash, &proposal)).ok()?;
+        (self.proposal_hash.as_ref() == Some(&hash)).then_some((verified, proposal))
+    }
+}
+
 fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
         id: row.get(0)?,
@@ -517,8 +477,10 @@ fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         right: row.get(2)?,
         hash: row.get(3)?,
         state: row.get(4)?,
-        proposal: row.get(5)?,
-        proposal_hash: row.get(6)?,
+        // Invalid storage classes and non-UTF8 are damaged proposals too.
+        // Let verification retire them instead of wedging the queue.
+        proposal: row.get_ref(5)?.as_str().ok().map(str::to_owned),
+        proposal_hash: row.get_ref(6)?.as_str().ok().map(str::to_owned),
     })
 }
 
@@ -553,6 +515,7 @@ fn receive_proposal(
     job: &Job,
     pair: &Pair,
     mut input: Value,
+    require_review: bool,
 ) -> Result<(Action, String)> {
     let fields = input
         .as_object_mut()
@@ -582,7 +545,8 @@ fn receive_proposal(
         "UPDATE relationship_jobs SET proposal_json=?2,proposal_hash=?3 WHERE id=?1",
         params![job.id, serde_json::to_string(&saved)?, fingerprint],
     )?;
-    if job.state == "l1"
+    if !require_review
+        && job.state == "l1"
         && !pair.derived()
         && saved.basis == "explicit"
         && matches!(saved.kind.as_str(), "related" | "supports")
@@ -602,14 +566,11 @@ fn review_proposal(
     verdict: Verdict,
 ) -> Result<(Action, String)> {
     valid_reason(&verdict.reason)?;
-    let saved: SavedLink = serde_json::from_str(
-        job.proposal
-            .as_deref()
-            .context("missing pending proposal")?,
-    )?;
+    let Some((saved, _)) = job.verified_proposal(pair) else {
+        return Ok((Action::Stale, verdict.reason));
+    };
     ensure!(
-        job.proposal_hash.as_deref() == Some(verdict.proposal_hash.as_str())
-            && verdict.proposal_hash == digest(&(&pair.hash, saved.proposal(pair)?))?,
+        job.proposal_hash.as_deref() == Some(verdict.proposal_hash.as_str()),
         "review does not match the exact proposal and evidence"
     );
     let action = match verdict.decision.as_str() {
@@ -632,21 +593,40 @@ fn review_proposal(
 }
 
 pub fn propose(store: &mut Store, job_id: i64, lease_token: &str, input: Value) -> Result<Value> {
-    submit(store, job_id, lease_token, "propose", input)
+    submit(store, job_id, lease_token, "propose", input, false)
 }
+
+/// Use the same saved proposal and independent reviewer as complex links.
+/// A replay after a configuration change must keep its first durable outcome.
+pub fn propose_for_review(
+    store: &mut Store,
+    job_id: i64,
+    lease_token: &str,
+    input: Value,
+) -> Result<Value> {
+    submit(store, job_id, lease_token, "propose", input, true)
+}
+
 pub fn adjudicate(
     store: &mut Store,
     job_id: i64,
     lease_token: &str,
     input: Value,
 ) -> Result<Value> {
-    submit(store, job_id, lease_token, "review", input)
+    submit(store, job_id, lease_token, "review", input, false)
 }
 pub fn fail(store: &mut Store, job_id: i64, lease_token: &str) -> Result<Value> {
-    submit(store, job_id, lease_token, "fail", Value::Null)
+    submit(store, job_id, lease_token, "fail", Value::Null, false)
 }
 
-fn submit(store: &mut Store, id: i64, token: &str, command: &str, input: Value) -> Result<Value> {
+fn submit(
+    store: &mut Store,
+    id: i64,
+    token: &str,
+    command: &str,
+    input: Value,
+    require_review: bool,
+) -> Result<Value> {
     let hash = digest(&input)?;
     let tx = store
         .connection
@@ -679,10 +659,13 @@ fn submit(store: &mut Store, id: i64, token: &str, command: &str, input: Value) 
     );
     let pair = Pair::load(&tx, job.left, job.right)?.filter(|p| p.hash == job.hash);
     let (action, reason) = match (pair, command) {
-        (None, _) => (Action::Stale, None),
+        (None, _) => {
+            audit::nominate_successors(&tx, &job, now)?;
+            (Action::Stale, None)
+        }
         (Some(_), "fail") => (Action::Retry, None),
         (Some(pair), "propose") => {
-            let (action, reason) = receive_proposal(&tx, &job, &pair, input)?;
+            let (action, reason) = receive_proposal(&tx, &job, &pair, input, require_review)?;
             (action, Some(reason))
         }
         (Some(pair), "review") => {

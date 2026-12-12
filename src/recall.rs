@@ -1,6 +1,7 @@
 //! Candidate retrieval for an authenticated OpenClaw turn. The host supplies the
 //! audience and source grant. The model can choose queries and judge relevance.
 use crate::memory::load_evidence;
+use crate::relationships::linked_neighbours;
 use crate::{EmbeddingProvider, SearchMode, SearchRequest, Store};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -58,6 +59,19 @@ pub struct RecallCandidate {
     /// A tie with any current-only query keeps this record wording-only.
     pub temporal: bool,
     pub previous: Vec<RecallClaim>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<Connection>,
+}
+
+/// A retrieval hint relative to a direct hit. A relationship never grants
+/// access to the peer's underlying transcript or its history.
+#[derive(Debug, Serialize)]
+pub struct Connection {
+    pub anchor_id: i64,
+    pub direction: &'static str,
+    pub kind: String,
+    pub basis: String,
+    pub disposition: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +225,7 @@ impl Store {
                     matched_queries: matched.into_iter().map(|(i, _)| i).collect(),
                     temporal,
                     previous: Vec::new(),
+                    via: None,
                 };
                 if packet.reserve(
                     &mut candidate,
@@ -245,12 +260,79 @@ impl Store {
                 break;
             }
         }
+        packet.append_connections(&snapshot, request, &scopes, &mut considered)?;
         snapshot.commit()?;
         Ok(packet)
     }
 }
 
 impl RecallPacket {
+    // Spend only the remaining budget. Keep direct matches and requested
+    // timelines ahead of graph navigation, and never expand recursively.
+    fn append_connections(
+        &mut self,
+        tx: &Transaction<'_>,
+        request: &RecallRequest,
+        scopes: &str,
+        seen: &mut BTreeSet<i64>,
+    ) -> Result<()> {
+        let direct = self.candidates.len();
+        for i in 0..direct.min(3) {
+            if self.memory_count >= request.limit && i + 1 >= direct {
+                break;
+            }
+            let anchor_id = self.candidates[i].claim.document_id;
+            for (peer, edge) in linked_neighbours(tx, anchor_id, 2)? {
+                let via = Connection {
+                    anchor_id,
+                    direction: edge.direction,
+                    kind: edge.kind,
+                    basis: edge.basis,
+                    disposition: edge.disposition,
+                };
+                // Both sides can already match the question. Attach the
+                // judgement once, to the later hit. Keep its own source
+                // grant, rank and timeline even if the hint cannot fit.
+                if let Some(hit) = self.candidates[i + 1..direct]
+                    .iter_mut()
+                    .find(|hit| hit.claim.document_id == peer.doc_id)
+                {
+                    if hit.via.is_none() {
+                        let extra =
+                            r#","via":"#.len() + serde_json::to_string(&via)?.chars().count();
+                        if self.packet_chars + extra <= request.max_chars {
+                            hit.via = Some(via);
+                            self.packet_chars += extra;
+                        } else {
+                            self.truncated = true;
+                        }
+                    }
+                    continue;
+                }
+                if self.memory_count >= request.limit || !seen.insert(peer.doc_id) {
+                    continue;
+                }
+                let Some((claim, public)) =
+                    current_claim(tx, peer.doc_id, scopes, request.max_chars)?
+                else {
+                    continue;
+                };
+                let mut candidate = RecallCandidate {
+                    claim,
+                    matched_queries: Vec::new(),
+                    temporal: false,
+                    previous: Vec::new(),
+                    via: Some(via),
+                };
+                if self.reserve(&mut candidate, true, request.max_chars, |_| false)? {
+                    self.public_only &= public;
+                    self.candidates.push(candidate);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The empty array accounts for both brackets. Inserting either a complete
     /// flattened candidate or a revision in its pre-existing [] adds the
     /// serialised record and (if needed) one comma, independently of escaping.
@@ -332,6 +414,7 @@ fn current_claim(
          LEFT JOIN memory_publications p ON p.document_id=d.id
          LEFT JOIN speaker_memory_scopes s ON s.scope=d.scope
          WHERE visible.document_id=?1 AND visible.scope IN (SELECT value FROM json_each(?2))
+           AND (m.valid_from_ms IS NULL OR m.valid_from_ms<=CAST(unixepoch('subsec')*1000 AS INTEGER))
            AND length(d.body)<=?3",
             params![id, scopes, max_chars as i64],
             |row| {
