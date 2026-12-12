@@ -104,6 +104,7 @@ export async function startVaultGateway(options: {
   launcher: string;
   config: ProbeConfig;
   personalWebchat?: boolean;
+  readyTimeoutMs?: number;
   // Only an explicitly requested real-model pilot uses native ChatGPT login.
   nativeCodexHome?: string;
 }) {
@@ -233,7 +234,7 @@ export async function startVaultGateway(options: {
     }
   }
   try {
-    const deadline = performance.now() + 60_000;
+    const deadline = performance.now() + (options.readyTimeoutMs ?? 60_000);
     while (performance.now() < deadline && !exited) {
       const health = await fetch(url + "/readyz", {
         redirect: "error",

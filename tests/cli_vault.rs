@@ -7,13 +7,17 @@ use std::{collections::BTreeSet, path::Path};
 const ACTOR: &str = "discord:100000000000000011";
 
 fn moon(home: &Path) -> Command {
+    cli(home, "vault")
+}
+
+fn cli(home: &Path, group: &str) -> Command {
     let mut command = Command::new(assert_cmd::cargo::cargo_bin!("moon"));
     command
         .arg("--home")
         .arg(home)
         .arg("--database")
         .arg(home.join("state/moon.sqlite"))
-        .args(["--dimensions", "8", "--json", "vault"]);
+        .args(["--dimensions", "8", "--json", group]);
     command
 }
 
@@ -27,6 +31,116 @@ fn search(home: &Path, query: &str) -> Value {
 
 fn read(home: &Path, reference: &str) -> Value {
     output(moon(home).args(["read", "--reference", reference]))
+}
+
+#[test]
+fn automatic_link_review_rejects_a_misleading_explicit_pair_across_replays() {
+    check_required_review(false);
+    check_required_review(true);
+}
+
+fn check_required_review(reload_during_attempt: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let config = output(cli(home, "config").args(["init", "--automatic"]));
+    assert_eq!(config["learning"]["l1"]["require_link_review"], true);
+    for wording in [
+        "A crane lifts cargo at the quay.",
+        "A crane nests in the marsh.",
+    ] {
+        output(
+            cli(home, "privacy")
+                .args(["publish", "--actor", ACTOR, "--kind", "fact"])
+                .write_stdin(wording),
+        );
+    }
+    let pair = output(cli(home, "learning").args(["link-prepare", "--stage", "l1"]));
+    assert_eq!(pair["phase"], "propose");
+    if reload_during_attempt {
+        // A worker that chose a reviewed proposal must retain that policy
+        // when the on-disk default changes between lease and submission.
+        std::fs::write(
+            home.join("moon.toml"),
+            "[learning.l1]\nrequire_link_review = false\n",
+        )
+        .unwrap();
+    }
+    let left = &pair["left"]["originals"][0];
+    let right = &pair["right"]["originals"][0];
+    // Both quotations are genuine, but "crane" names different things.
+    let proposal = json!({
+        "decision":"link", "reason":"evidence_supports", "kind":"related",
+        "basis":"explicit", "direction":"left_to_right",
+        "left_reference":left["reference"], "left_quote":left["quote"],
+        "right_reference":right["reference"], "right_quote":right["quote"]
+    });
+    let submit = |command: &str, lease: &Value, input: &Value| {
+        output(
+            cli(home, "learning")
+                .args([
+                    command,
+                    "--job-id",
+                    &lease["job_id"].to_string(),
+                    "--lease-token",
+                    lease["lease_token"].as_str().unwrap(),
+                ])
+                .args(
+                    (reload_during_attempt && command == "link-propose")
+                        .then_some("--require-review"),
+                )
+                .write_stdin(input.to_string()),
+        )
+    };
+    let no_links = || {
+        let db = Connection::open(home.join("state/moon.sqlite")).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM vault_relationships", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        for original in [left, right] {
+            let reference = original["reference"].as_str().unwrap();
+            assert_eq!(read(home, reference)["record"]["text"], original["quote"]);
+            assert_eq!(
+                output(moon(home).args(["links", "--reference", reference])),
+                json!({"links":[]})
+            );
+        }
+    };
+    assert_eq!(submit("link-propose", &pair, &proposal)["status"], "queued");
+    no_links();
+
+    let review = output(cli(home, "learning").args([
+        "link-prepare",
+        "--stage",
+        "l2",
+        "--occurrence",
+        "2026-12-01",
+    ]));
+    assert_eq!(review["phase"], "review");
+    assert_eq!(review["job_id"], pair["job_id"]);
+    assert_ne!(review["lease_token"], pair["lease_token"]);
+    assert_eq!(review["proposal"], proposal);
+    let reject = json!({"decision":"reject", "reason":"spurious_similarity",
+        "proposal_hash":review["proposal_hash"]});
+    assert_eq!(
+        submit("link-review", &review, &reject)["status"],
+        "dismissed"
+    );
+    assert_eq!(
+        submit("link-propose", &pair, &proposal)["status"],
+        "replayed"
+    );
+    assert_eq!(
+        submit("link-review", &review, &reject)["status"],
+        "replayed"
+    );
+    assert_eq!(
+        output(cli(home, "learning").args(["link-prepare", "--stage", "l1"]))["status"],
+        "idle"
+    );
+    no_links();
 }
 
 #[test]
@@ -111,6 +225,9 @@ fn only_published_records_are_ranked_and_exact_reads_recheck_visibility() {
         read(home, reference),
         json!({"record":{"reference":reference,"text":wording,"kind":"skill"}})
     );
+    let typo = search(home, "garnett beacn");
+    assert_eq!(typo["records"].as_array().unwrap().len(), 1);
+    assert_eq!(typo["records"][0]["reference"], reference);
     assert_eq!(search(home, "unpublished"), json!({"records":[]}));
     let none = json!({"record":null});
     for id in [ids[0], ids[1], source] {
@@ -139,6 +256,95 @@ fn only_published_records_are_ranked_and_exact_reads_recheck_visibility() {
     store.withdraw_publication(ACTOR, id).unwrap();
     assert_eq!(read(home, reference), none);
     assert_eq!(search(home, "garnet beacon"), json!({"records":[]}));
+    assert_eq!(search(home, "garnett beacn"), json!({"records":[]}));
+}
+
+#[test]
+fn unsegmented_han_phrases_match_only_current_reader_visible_wording() {
+    use moon::recall::{RecallQuery, RecallRequest};
+    use moon::{ContextRequest, SearchMode};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let path = home.join("state/moon.sqlite");
+    let mut s = Store::open(&path, 8).unwrap();
+    let wording = "北台紫镜每年校准";
+    let id = s.publish_memory(ACTOR, "fact", wording, None).unwrap()["document_id"]
+        .as_i64()
+        .unwrap();
+    s.publish_memory(ACTOR, "fact", "紫色的镜架需要更换", None)
+        .unwrap();
+    let scope = s.register_private_audience(&[ACTOR.into()]).unwrap();
+    s.remember(MemoryInput {
+        memory_kind: "fact".into(),
+        scope,
+        title: None,
+        content: "紫镜的非公开记录".into(),
+        importance: 1.0,
+        confidence: 1.0,
+        pinned: true,
+    })
+    .unwrap();
+    let check = |s: &Store, text: &str, expected: &[i64]| {
+        let hits = search(home, text);
+        let records = hits["records"].as_array().unwrap();
+        assert_eq!(records.len(), expected.len(), "{text}");
+        if let Some(hit) = records.first() {
+            assert_eq!(hit["excerpt"], wording);
+        }
+        let req = RecallRequest {
+            queries: vec![RecallQuery {
+                text: text.into(),
+                temporal: false,
+            }],
+            audience: vec![],
+            mode: SearchMode::Lexical,
+            limit: 8,
+            max_chars: 3_500,
+            allow_originals: false,
+            observe: false,
+        };
+        let packet = s.recall_candidates(&req, None).unwrap();
+        assert!(packet.public_only);
+        let actual: Vec<_> = packet
+            .candidates
+            .iter()
+            .map(|c| c.claim.document_id)
+            .collect();
+        assert_eq!(actual, expected, "{text}");
+    };
+    check(&s, "紫镜", &[id]);
+    check(&s, "台紫镜每年", &[id]);
+    check(&s, "蓝镜", &[]);
+    check(&s, "紫镜 unrelated", &[]);
+    let context = |query: &str| {
+        s.assemble_audience_context(
+            &ContextRequest {
+                query: query.into(),
+                mode: SearchMode::Lexical,
+                limit: 8,
+                scope: None,
+                max_chars: 3_500,
+                evidence_per_memory: 0,
+            },
+            None,
+            &[],
+        )
+        .unwrap()
+        .memories
+    };
+    let memories = context("紫镜");
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0].document_id, id);
+    let conn = Connection::open(&path).unwrap();
+    let start = "UPDATE memory_items SET valid_from_ms=?1 WHERE document_id=?2";
+    conn.execute(start, [i64::MAX, id]).unwrap();
+    check(&s, "紫镜", &[]);
+    assert!(context(wording).is_empty());
+    conn.execute(start, [0, id]).unwrap();
+    check(&s, "紫镜", &[id]);
+    s.withdraw_publication(ACTOR, id).unwrap();
+    check(&s, "紫镜", &[]);
 }
 
 #[test]
@@ -156,6 +362,9 @@ fn private_term_frequencies_cannot_change_public_matches_or_their_order() {
     let typo = search(home, "aprcot");
     assert_eq!(before["records"].as_array().unwrap().len(), 2);
     assert_eq!(typo["records"].as_array().unwrap().len(), 2);
+    // Equal fuzzy scores retain the public URI as their tie-breaker.
+    let records = typo["records"].as_array().unwrap();
+    assert!(records[0]["reference"].as_str().unwrap() < records[1]["reference"].as_str().unwrap());
     let scope = store.register_private_audience(&[ACTOR.into()]).unwrap();
     for i in 0..16 {
         store

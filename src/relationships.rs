@@ -1,6 +1,7 @@
 //! Model-judged connections between two current records in one exact scope.
 //! Reads project both directions of the same judgement under a single snapshot.
 mod endpoints;
+mod neighbours;
 pub mod review;
 #[cfg(test)]
 mod tests;
@@ -8,6 +9,7 @@ mod tests;
 use crate::Store;
 use anyhow::{Context, Result, ensure};
 pub(crate) use endpoints::endpoint;
+pub(crate) use neighbours::{current_neighbours, linked_neighbours};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +97,7 @@ pub(super) fn record_link(
     j: &Judgement,
 ) -> Result<()> {
     ensure!(
-        left.doc_id != right.doc_id && left.scope == right.scope,
+        left.doc_id != right.doc_id && left.compatible(right),
         "ineligible relationship pair"
     );
     ensure!(
@@ -147,6 +149,65 @@ pub(crate) fn citation(e: &Endpoint, reference: String, start: i64, end: i64) ->
     })
 }
 
+impl Endpoint {
+    fn compatible(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && (self.kind == other.kind
+                || matches!(
+                    (self.kind.as_str(), other.kind.as_str()),
+                    ("source_claim", "topic_summary") | ("topic_summary", "source_claim")
+                ))
+    }
+}
+
+// All read paths check the same endpoint versions and original byte ranges,
+// including bounded neighbour sampling for background work.
+fn project(
+    tx: &Transaction<'_>,
+    subject: &Endpoint,
+    row: &rusqlite::Row<'_>,
+) -> Result<Option<(Endpoint, Relation)>> {
+    let from_id: i64 = row.get(0)?;
+    let to_id: i64 = row.get(1)?;
+    let outgoing = subject.doc_id == from_id;
+    let (other_id, subject_revision, other_revision) = if outgoing {
+        (to_id, 2, 3)
+    } else if subject.doc_id == to_id {
+        (from_id, 3, 2)
+    } else {
+        return Ok(None);
+    };
+    if subject.revision != row.get::<_, String>(subject_revision)? {
+        return Ok(None);
+    }
+    let Some(other) = endpoint(tx, other_id)? else {
+        return Ok(None);
+    };
+    if !subject.compatible(&other) || other.revision != row.get::<_, String>(other_revision)? {
+        return Ok(None);
+    }
+    let (from, to) = if outgoing {
+        (subject, &other)
+    } else {
+        (&other, subject)
+    };
+    let Some(from_quote) = citation(from, row.get(7)?, row.get(8)?, row.get(9)?) else {
+        return Ok(None);
+    };
+    let Some(to_quote) = citation(to, row.get(10)?, row.get(11)?, row.get(12)?) else {
+        return Ok(None);
+    };
+    let relation = Relation {
+        direction: if outgoing { "outgoing" } else { "backlink" },
+        kind: row.get(4)?,
+        basis: row.get(5)?,
+        disposition: row.get(6)?,
+        reference: other.reference.clone(),
+        citations: [from_quote, to_quote],
+    };
+    Ok(Some((other, relation)))
+}
+
 fn relations(tx: &Transaction<'_>, subject: &Endpoint) -> Result<Vec<Relation>> {
     let mut stmt=tx.prepare_cached("SELECT from_id,to_id,from_revision,to_revision,kind,basis,disposition,
         from_reference,from_start,from_end,to_reference,to_start,to_end
@@ -155,38 +216,10 @@ fn relations(tx: &Transaction<'_>, subject: &Endpoint) -> Result<Vec<Relation>> 
     let mut rows = stmt.query(params![subject.doc_id, subject.revision])?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
-        let from_id: i64 = row.get(0)?;
-        let to_id: i64 = row.get(1)?;
-        let outgoing = subject.doc_id == from_id;
-        let (other_id, revision_column) = if outgoing { (to_id, 3) } else { (from_id, 2) };
-        let Some(other) = endpoint(tx, other_id)? else {
+        let Some((_, relation)) = project(tx, subject, row)? else {
             continue;
         };
-        if other.scope != subject.scope
-            || other.revision != row.get::<_, String>(revision_column)?
-            || (subject.kind == "publication" && other.kind != "publication")
-        {
-            continue;
-        }
-        let (from, to) = if outgoing {
-            (subject, &other)
-        } else {
-            (&other, subject)
-        };
-        let Some(from_quote) = citation(from, row.get(7)?, row.get(8)?, row.get(9)?) else {
-            continue;
-        };
-        let Some(to_quote) = citation(to, row.get(10)?, row.get(11)?, row.get(12)?) else {
-            continue;
-        };
-        result.push(Relation {
-            direction: if outgoing { "outgoing" } else { "backlink" },
-            kind: row.get(4)?,
-            basis: row.get(5)?,
-            disposition: row.get(6)?,
-            reference: other.reference,
-            citations: [from_quote, to_quote],
-        });
+        result.push(relation);
         if result.len() >= MAX_RESULTS {
             break;
         }

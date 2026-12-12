@@ -1,4 +1,5 @@
 use super::*;
+use crate::relationships::{Judgement, current_neighbours, record_link};
 use tempfile::{TempDir, tempdir};
 
 const ACTOR: &str = "discord:10000000000000001";
@@ -31,6 +32,104 @@ fn verdict(packet: &Value) -> Value {
 }
 fn unchanged() -> Value {
     json!({"changes":[],"reason":"unchanged"})
+}
+
+fn publication(s: &mut Store, text: &str) -> i64 {
+    s.publish_memory(ACTOR, "fact", text, None).unwrap()["document_id"]
+        .as_i64()
+        .unwrap()
+}
+
+fn connect(tx: &Transaction<'_>, from: i64, to: i64, kind: &str, disposition: &str) {
+    let a = endpoint(tx, from).unwrap().unwrap();
+    let b = endpoint(tx, to).unwrap().unwrap();
+    record_link(
+        tx,
+        &a,
+        &b,
+        &Judgement {
+            kind: kind.into(),
+            basis: "explicit".into(),
+            disposition: disposition.into(),
+            left_reference: a.reference.clone(),
+            left_quote: a.text.clone(),
+            right_reference: b.reference.clone(),
+            right_quote: b.text.clone(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn weekly_neighbour_slot_skips_stale_edges_and_prefers_a_current_disagreement() {
+    let (_home, mut s) = fixture(&[]);
+    let anchor = publication(&mut s, "The winter ferry runs daily.");
+    let sample = publication(&mut s, "The pier has two gates.");
+    let prior_anchor = publication(&mut s, "The ferry runs only on Mondays.");
+    let prior_peer = publication(&mut s, "The ferry runs only on Tuesdays.");
+    let bad_quote = publication(&mut s, "The ferry runs only on Wednesdays.");
+    let withdrawn = publication(&mut s, "The ferry runs only on Thursdays.");
+    let related = publication(&mut s, "The ferry has a winter timetable.");
+    let current = publication(&mut s, "The ferry does not run on Fridays in winter.");
+    let tx = s.connection.transaction().unwrap();
+    connect(&tx, anchor, prior_anchor, "contradicts", "unresolved");
+    // A changed original alters the endpoint fingerprint even when its
+    // publication wording is still visible.
+    let change = "UPDATE documents SET modified_at_ms=modified_at_ms+1 WHERE id=?1";
+    tx.execute(change, [anchor]).unwrap();
+    connect(&tx, prior_peer, anchor, "contradicts", "unresolved");
+    tx.execute(change, [prior_peer]).unwrap();
+    connect(&tx, anchor, bad_quote, "contradicts", "unresolved");
+    tx.execute(
+        "UPDATE vault_relationships SET to_end=to_end+1 WHERE to_id=?1",
+        [bad_quote],
+    )
+    .unwrap();
+    connect(&tx, anchor, withdrawn, "contradicts", "unresolved");
+    connect(&tx, anchor, related, "related", "supported");
+    connect(&tx, current, anchor, "contradicts", "unresolved");
+    tx.commit().unwrap();
+    s.withdraw_publication(ACTOR, withdrawn).unwrap();
+    // Fix the independent weekly shortlist order by document ID.
+    s.connection
+        .execute("UPDATE weekly_seen SET available_ms=0", [])
+        .unwrap();
+    let p = prepare(&mut s, WEEK, now_ms(), 3, 1, 2, 60_000).unwrap();
+    let selected: Vec<_> = p["snapshot"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["doc_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(selected, [anchor, sample, current]);
+}
+
+#[test]
+fn automatic_neighbours_bound_each_direction_before_ranking_current_edges() {
+    let (_home, mut s) = fixture(&[]);
+    let anchor = publication(&mut s, "The lighthouse is open.");
+    let peers: Vec<_> = (0..9)
+        .map(|i| publication(&mut s, &format!("Lighthouse notice {i}.")))
+        .collect();
+    let disagreement = publication(&mut s, "The lighthouse is closed.");
+    let unresolved = publication(&mut s, "The lighthouse has restricted access.");
+    let tx = s.connection.transaction().unwrap();
+    for &peer in &peers[..8] {
+        connect(&tx, anchor, peer, "related", "supported");
+    }
+    connect(&tx, anchor, peers[8], "qualifies", "supported");
+    connect(&tx, unresolved, anchor, "related", "unresolved");
+    connect(&tx, disagreement, anchor, "contradicts", "unresolved");
+    let subject = endpoint(&tx, anchor).unwrap().unwrap();
+    let all = current_neighbours(&tx, &subject, usize::MAX).unwrap();
+    let ids: Vec<_> = all.iter().map(|(peer, _)| peer.doc_id).collect();
+    assert_eq!(ids.len(), 8 + 2);
+    assert_eq!(&ids[..3], &[disagreement, unresolved, peers[8]]);
+    assert_eq!(&ids[3..], &peers[1..8]);
+    assert_eq!(all[0].1.direction, "backlink");
+    assert_eq!(all[2].1.direction, "outgoing");
+    assert!(current_neighbours(&tx, &subject, 0).unwrap().is_empty());
+    assert_eq!(current_neighbours(&tx, &subject, 1).unwrap().len(), 1);
 }
 
 #[test]

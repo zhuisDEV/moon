@@ -159,6 +159,10 @@
       "failOpen": {
         "type": "boolean"
       },
+      "automaticRecall": {
+        "type": "boolean",
+        "description": "With the Moon context engine, plan and inject recall before replies. Defaults to true. Set false to keep verified learning and use vault tools on demand."
+      },
       "learningEnabled": {
         "type": "boolean"
       },

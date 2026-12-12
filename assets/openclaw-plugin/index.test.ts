@@ -2604,6 +2604,26 @@ Deno.test("L1 asks the model to distinguish qualifiers and defer ambiguous corre
   }
 });
 
+Deno.test("bilingual intake separates identifier format from verbatim evidence", () => {
+  const settings = { learningMaxMemories: 4 };
+  const turn = { transcript: "User:\n校准日期为六月。", completedAtMs: 1000 };
+  const fresh = __moonTest.learningPrompt(turn, [], settings);
+  assert(fresh.includes("ASCII") && fresh.includes("Format example only"));
+  assert(fresh.endsWith(turn.transcript));
+  assert(!fresh.includes("durable|temporary"));
+  const update = __moonTest.learningPrompt(turn, [{
+    document_id: 2,
+    kind: "fact",
+    canonical_key: "marker:inspection",
+    content: "校准日期为七月。",
+  }], settings);
+  assert(
+    update.includes("marker:inspection") &&
+      update.includes("supersedes_document_id"),
+  );
+  assert(!update.includes("Format example only"));
+});
+
 Deno.test("both learning stages ask the model to ground the scope of a preference", () => {
   const { prepared } = synthesisFixture();
   const settings = __moonTest.resolveSettings(
@@ -4460,4 +4480,117 @@ Deno.test({
     assertEquals(health.evidence_vectors, 0);
     engine.dispose();
   },
+});
+
+Deno.test("short corrections bind one complete verified quote to a fresh permanent fact", () => {
+  const content = "海湾试验站每周三开放。";
+  const turn = {
+    userText: content,
+    transcript: "User:\n" + content,
+    verifiedSender: TEST_READERS[0],
+    completedAtMs: 200,
+  };
+  const settings = {
+    learningMaxMemories: 4,
+    learningMinConfidence: 0.78,
+    learningMinImportance: 0.55,
+  };
+  const target = {
+    document_id: 13,
+    canonical_key: "bay:open",
+    kind: "fact",
+    content: "The bay station is open on Mondays.",
+    observed_at_ms: 50,
+    last_confirmed_at_ms: 120,
+  };
+  const raw = { replace_id: 13, content, importance: 0.8, confidence: 0.95 };
+  const batch = (
+    memories: unknown[],
+    overrides = {},
+    active: unknown[] = [target],
+  ) =>
+    __moonTest.normalizeLearningBatch(
+      { eligible: true, memories },
+      { ...turn, ...overrides },
+      settings,
+      active,
+      "primary",
+    ).proposals;
+  const [proposal] = batch([raw]);
+  assertEquals(proposal.canonical_key, target.canonical_key);
+  assertEquals(proposal.supersedes_document_id, 13);
+  assertEquals(proposal.evidence_quote, content);
+  assertEquals(proposal.content, content);
+  assertEquals(proposal.kind, "fact");
+  assertEquals(proposal.verbatim_replacement, true);
+  for (
+    const change of [
+      { replace_id: "13" },
+      { replace_id: 14 },
+      { canonical_key: "bay:other" },
+      { content: "海湾试验站每周四开放。" },
+      { importance: 0.1 },
+      { confidence: 0.4 },
+      { confidence: 2 },
+      { evidence_quote: content },
+    ]
+  ) {
+    assertEquals(batch([{ ...raw, ...change }]), []);
+  }
+  for (
+    const change of [{ verifiedSender: null }, { userText: undefined }, {
+      completedAtMs: 110,
+    }, { completedAtMs: 120 }]
+  ) {
+    assertEquals(batch([raw], change), []);
+  }
+  for (
+    const active of [
+      [],
+      [target, target],
+      [{ ...target, kind: "observation" }],
+      [{ ...target, review_required: true }],
+      [{ ...target, valid_until_ms: 500 }],
+      [{ ...target, last_confirmed_at_ms: null, observed_at_ms: null }],
+    ]
+  ) {
+    assertEquals(batch([raw], {}, active), []);
+  }
+  const full = {
+    canonical_key: "bay:other",
+    kind: "fact",
+    content,
+    evidence_quote: content,
+    importance: 0.8,
+    confidence: 0.95,
+  };
+  assertEquals(batch([full]).length, 1);
+  assertEquals(batch([raw, full]), []);
+  assertEquals(batch([{ ...full, supersedes_document_id: 13 }]), []);
+  const decision = { ...target, kind: "decision", document_id: 14 };
+  assert(
+    !__moonTest.learningPrompt(turn, [decision], settings).includes(
+      "replace_id",
+    ),
+  );
+  const mixed = __moonTest.learningPrompt(turn, [decision, target], settings);
+  assert(mixed.includes("allow replace_id: 13."));
+  assertEquals(batch([{ ...raw, replace_id: 14 }], {}, [decision]), []);
+  const [corrected] = batch(
+    [{
+      ...full,
+      kind: "decision",
+      canonical_key: decision.canonical_key,
+      supersedes_document_id: 14,
+    }],
+    {},
+    [decision],
+  );
+  assertEquals(corrected.kind, "decision");
+  assertEquals(corrected.supersedes_document_id, 14);
+  const prompt = __moonTest.learningPrompt(turn, [target], settings, true);
+  assert(
+    prompt.includes("Recency is never evidence") &&
+      prompt.includes("replace_id"),
+  );
 });

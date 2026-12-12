@@ -285,6 +285,7 @@ fn schema_fifteen_admissions_remain_unattributed_after_migration() {
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch(concat!(
         concat!(
+            include_str!("fixtures/pre_graph_schema.sql"),
             include_str!("fixtures/pre_weekly_schema.sql"),
             include_str!("fixtures/pre_relationship_schema.sql")
         ),

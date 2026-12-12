@@ -35,6 +35,7 @@ function committedTurn(
   sessionKey: string,
   id: string,
   text: string,
+  timestamp = 100,
 ) {
   const admission = {
     agentId: "main",
@@ -54,11 +55,109 @@ function committedTurn(
     terminal: { ...admission, entryId: "assistant-" + id, rawSeq: 2 },
     sessionId,
     sessionKey,
-    messages: [{ role: "user", content: text, timestamp: 100 }, {
+    messages: [{ role: "user", content: text, timestamp }, {
       role: "assistant",
       content: "Synthetic generated reply.",
-      timestamp: 200,
+      timestamp: timestamp + 100,
     }],
+  };
+}
+
+type WebchatCase = {
+  label: string;
+  profile?: string;
+  owner?: string;
+  creator?: string;
+  incognito?: boolean;
+  inactive?: boolean;
+  changedText?: boolean;
+  timestamp?: number;
+  provenance?: string;
+  projection?: "absent" | "id-only" | "text-only" | "empty";
+  slot?: string;
+  context?: Record<string, unknown>;
+};
+
+function webchatReceipt(
+  db: DatabaseSync,
+  item: WebchatCase,
+  sender: string,
+  text: string,
+) {
+  const sessionId = "personal-" + item.label;
+  const sessionKey = "agent:main:dashboard:" + sessionId;
+  const runId = "run-" + item.label, id = runId + ":user";
+  const native = JSON.stringify({
+    message: {
+      role: "user",
+      content: item.changedText ? "Different original." : text,
+      timestamp: item.timestamp ?? 100,
+      provenance: { kind: item.provenance ?? "external_user" },
+      __openclaw: {
+        senderId: sender,
+        senderIdentity: { type: "profile", id: sender },
+        requesterOrigin: {
+          senderId: sender,
+          sessionKey,
+          messageProvider: "webchat",
+          chatType: "direct",
+        },
+        transport: {
+          channel: "webchat",
+          clients: [{ id: "openclaw-control-ui" }],
+        },
+        upstreamUserText: text,
+      },
+    },
+  });
+  db.prepare(
+    "INSERT INTO session_nodes VALUES(?,?,1,?,'operator','human',?)",
+  ).run(
+    sessionKey,
+    sessionId,
+    JSON.stringify({ chatType: "direct", incognito: item.incognito }),
+    item.creator ?? sender,
+  );
+  db.prepare(
+    "INSERT INTO transcript_event_identities VALUES(?,1,?,'message')",
+  ).run(sessionId, id);
+  const compressed = item.label === "guest";
+  db.prepare("INSERT INTO transcript_events VALUES(?,1,?,?,?,'user')").run(
+    sessionId,
+    compressed ? null : native,
+    compressed ? zstdCompressSync(Buffer.from(native)) : null,
+    Buffer.byteLength(native),
+  );
+  if (!item.inactive) {
+    db.prepare("INSERT INTO session_transcript_active_events VALUES(?,1)")
+      .run(sessionId);
+  }
+  const request: Record<string, unknown> = {
+    prompt: "An unrelated projection of the conversation.",
+  };
+  if (item.projection !== "absent" && item.projection !== "id-only") {
+    request.currentUserMessage = item.projection === "empty" ? "" : text;
+  }
+  if (item.projection !== "absent" && item.projection !== "text-only") {
+    request.currentUserMessageId = id;
+  }
+  return {
+    request,
+    ctx: {
+      ...hookModel,
+      agentId: "main",
+      sessionId,
+      sessionKey,
+      runId,
+      channel: "webchat",
+      senderId: sender,
+      trigger: "user",
+      inputProvenance: { kind: "external_user" },
+      hookInvocation: { assertActive() {} },
+      ...item.context,
+    },
+    key: __moonTest.admissionKey("main", sessionId, sessionKey, id),
+    turn: committedTurn(sessionId, sessionKey, id, text),
   };
 }
 
@@ -66,7 +165,7 @@ Deno.test({
   name:
     "registered profiles fence private history and exact Discord room admissions can learn with native memory disabled",
   ignore: !binary || !fixtureRoot,
-  fn: async () => {
+  fn: async (t) => {
     const directory = await Deno.makeTempDir({ dir: fixtureRoot });
     const profile = "profile-fixture", master = "discord:123456789012345678";
     const guest = "profile-guest";
@@ -117,30 +216,39 @@ Deno.test({
         plugins?: { slots: { memory: string } };
       };
       let current: StorageConfig = { plugins: { slots: { memory: "none" } } };
+      const respond = modelRunner();
+      let modelCalls = 0;
+      let privateReads = 0;
+      let afterConfigRead: (() => void) | undefined;
       const identityRuntime = {
         config: { current: () => current },
         agent: {
-          runEmbeddedAgent: modelRunner(),
+          runEmbeddedAgent(params: Record<string, unknown>) {
+            modelCalls++;
+            return respond(params);
+          },
           resolveAgentDir: (cfg: StorageConfig, id: string) =>
             cfg.agents?.entries[id]?.agentDir ??
               join(host, "agents", id, "agent"),
         },
         state: { resolveStateDir: () => host },
       };
-      plugin.register({
+      const pluginConfig = {
+        moonHome: home,
+        moonPath: binary,
+        mode: "lexical",
+        embeddingEnabled: false,
+        failOpen: false,
+        automaticRecall: true,
+      };
+      const api = {
         config: {
           plugins: {
             slots: { contextEngine: "moon" },
             entries: { moon: { hooks: { allowConversationAccess: true } } },
           },
         },
-        pluginConfig: {
-          moonHome: home,
-          moonPath: binary,
-          mode: "lexical",
-          embeddingEnabled: false,
-          failOpen: false,
-        },
+        pluginConfig,
         resolvePath: (value: string) => value,
         logger: { error: (message: string) => errors.push(message) },
         runtime: {
@@ -152,6 +260,11 @@ Deno.test({
             ) {
               assert.equal(argv[0], binary);
               assert.equal(argv[argv.indexOf("--home") + 1], home);
+              if (
+                argv.includes("history") ||
+                (argv.includes("recall-candidates") &&
+                  argv[argv.indexOf("--audience-json") + 1] !== "[]")
+              ) privateReads++;
               const child = new Deno.Command(argv[0], {
                 args: argv.slice(1),
                 stdin: "piped",
@@ -162,6 +275,13 @@ Deno.test({
               await writer.write(new TextEncoder().encode(options.input ?? ""));
               await writer.close();
               const result = await child.output();
+              if (
+                afterConfigRead && argv.includes("config") &&
+                argv.includes("show")
+              ) {
+                afterConfigRead();
+                afterConfigRead = undefined;
+              }
               return {
                 code: result.code,
                 stdout: new TextDecoder().decode(result.stdout),
@@ -176,7 +296,8 @@ Deno.test({
         },
         registerService() {},
         registerCompactionProvider() {},
-      });
+      };
+      plugin.register(api);
       assert(factory);
       const engine = factory();
       const prepare = hooks.get("before_prompt_build");
@@ -379,12 +500,19 @@ Deno.test({
               errors.join(" | "),
           );
           if (save) {
-            assert.deepEqual(
-              await engine.commitTurn(
-                committedTurn(sessionId, sessionKey, id, text),
-              ),
-              { status: "committed" },
+            const accepted = committedTurn(
+              sessionId,
+              sessionKey,
+              id,
+              text,
+              100 + turn * 200,
             );
+            assert.deepEqual(await engine.commitTurn(accepted), {
+              status: "committed",
+            });
+            assert.deepEqual(await engine.commitTurn(accepted), {
+              status: "duplicate",
+            });
           }
           return {
             text: packet?.prependContext ?? "",
@@ -434,6 +562,187 @@ Deno.test({
         assert(
           !otherHistory.text.includes(cases[0].text) &&
             !otherHistory.text.includes(cases[1].text),
+        );
+
+        // The same request can retrieve private history above. With prompt
+        // recall disabled it contributes no text but still queues exactly one
+        // job for a verified, accepted input, including a replay.
+        pluginConfig.automaticRecall = false;
+        await Deno.writeTextFile(
+          home + "/moon.toml",
+          "[learning.l1]\nenabled = true\n",
+        );
+        const callsBefore = modelCalls;
+        const captured = await dm(otherId, history, true);
+        assert.equal(modelCalls, callsBefore);
+        assert.equal(captured.owner, "discord:" + otherId);
+        assert.equal(captured.text, "");
+        const intake = database.prepare(
+          `SELECT j.status, d.body FROM l1_intake_jobs j
+            JOIN evidence_sessions e ON e.id=j.evidence_id
+            JOIN documents d ON d.id=e.document_id`,
+        ).all();
+        assert.deepEqual(intake.map((r) => [r.status, r.body]), [
+          ["pending", "User:\n" + history],
+        ]);
+        // Let the production scheduler process two later turns. Only the
+        // model decisions are scripted. No distill, link or search CLI call
+        // is issued by the fixture.
+        const facts = [
+          "The ZX91 survey uses an ivory calibration marker.",
+          "The ivory calibration marker needs an annual inspection.",
+        ];
+        const correction = "象牙校准标记现已改为每季度检查一次。";
+        const original = facts[1];
+        for (const fact of facts) await dm(otherId, fact, true);
+        assert.equal(modelCalls, callsBefore);
+        const decisions: string[] = [];
+        const stages = { l1: true, l2: false, relationships: true };
+        const worker = __moonTest.createLearningScheduler(
+          {
+            ...api,
+            pluginConfig: { ...pluginConfig, primaryModel: "fixture/learning" },
+            runtime: {
+              ...api.runtime,
+              agent: {
+                ...api.runtime.agent,
+                runEmbeddedAgent(
+                  p: { prompt: string; sessionPersistence: string },
+                ) {
+                  assert.equal(p.sessionPersistence, "detached");
+                  const packet =
+                    p.prompt.split("Original evidence (JSON):\n")[1];
+                  let output;
+                  if (packet) {
+                    const { left, right } = JSON.parse(packet);
+                    const a = left.originals[0], b = right.originals[0];
+                    assert.deepEqual(
+                      new Set([a.quote, b.quote]),
+                      new Set(facts),
+                    );
+                    decisions.push("link");
+                    output = {
+                      decision: "link",
+                      kind: "related",
+                      basis: "explicit",
+                      reason: "evidence_supports",
+                      direction: "left_to_right",
+                      left_quote: a.quote,
+                      left_reference: a.reference,
+                      right_quote: b.quote,
+                      right_reference: b.reference,
+                    };
+                  } else if (p.prompt.endsWith("User:\n" + correction)) {
+                    assert(
+                      p.prompt.includes("Recent memories for comparison only"),
+                    );
+                    const recent = JSON.parse(
+                      p.prompt.split("Recent memories: ")[1].split("\n")[0],
+                    );
+                    const target = recent.find((m: { content: string }) =>
+                      m.content === original
+                    );
+                    assert(
+                      target && target.canonical_key === "fixture:marker-1",
+                    );
+                    decisions.push("correct");
+                    output = {
+                      eligible: true,
+                      memories: [{
+                        replace_id: target.document_id,
+                        content: correction,
+                        confidence: 0.99,
+                        importance: 0.9,
+                      }],
+                    };
+                  } else {
+                    // An earlier fact may also occur among active memories.
+                    const index = facts.findIndex((f) =>
+                      p.prompt.endsWith("User:\n" + f)
+                    );
+                    assert(
+                      index >= 0 || p.prompt.endsWith("User:\n" + history),
+                    );
+                    decisions.push(index >= 0 ? "learn" : "skip");
+                    output = {
+                      eligible: index >= 0,
+                      memories: index < 0 ? [] : [{
+                        canonical_key: "fixture:marker-" + index,
+                        kind: "fact",
+                        content: facts[index],
+                        evidence_quote: facts[index],
+                        importance: 0.9,
+                        confidence: 0.99,
+                        supersedes_document_id: null,
+                      }],
+                    };
+                  }
+                  return { payloads: [{ text: JSON.stringify(output) }] };
+                },
+              },
+            },
+          },
+          undefined,
+          stages,
+        );
+        await worker.tick();
+        await worker.tick();
+        assert.deepEqual(errors, []);
+        assert.equal(
+          database.prepare("SELECT count(*) AS n FROM memory_items")
+            .get()?.n,
+          2,
+        );
+        assert.deepEqual(decisions.sort(), ["learn", "learn", "link", "skip"]);
+        assert.equal(
+          database.prepare("SELECT count(*) AS n FROM vault_relationships")
+            .get()?.n,
+          1,
+        );
+        pluginConfig.automaticRecall = true;
+        const recall = await dm(otherId, "ZX91");
+        assert(facts.every((fact) => recall.text.includes(fact)));
+        assert(
+          recall.text.includes('"via"') && recall.text.includes('"related"'),
+        );
+        const isolated = await dm(masterId, "ZX91");
+        assert(facts.every((fact) => !isolated.text.includes(fact)));
+
+        // A cross-language replacement must discover the previous peer again.
+        // Replaying the admitted correction must neither duplicate the head
+        // nor make the old edge visible in the new recall packet.
+        pluginConfig.automaticRecall = false;
+        await dm(otherId, correction, true);
+        facts[1] = correction;
+        decisions.length = 0;
+        await worker.tick();
+        await worker.tick();
+        assert.deepEqual(errors, []);
+        assert.deepEqual(decisions, ["correct", "link"]);
+        assert.equal(
+          database.prepare("SELECT count(*) AS n FROM memory_heads").get()?.n,
+          2,
+        );
+        assert.equal(
+          database.prepare(
+            "SELECT count(*) AS n FROM memory_items WHERE superseded_by IS NOT NULL",
+          ).get()?.n,
+          1,
+        );
+        pluginConfig.automaticRecall = true;
+        const repaired = await dm(otherId, "ZX91");
+        assert(facts.every((f) => repaired.text.includes(f)));
+        assert(
+          repaired.text.includes('"via"') && !repaired.text.includes(original),
+        );
+        const outsider = await dm(masterId, "ZX91");
+        assert(
+          !outsider.text.includes(correction) &&
+            !outsider.text.includes(original),
+        );
+        await Deno.writeTextFile(
+          home + "/moon.toml",
+          "[learning.l1]\nenabled = false\n",
         );
 
         // OpenClaw omits its memory audience when native memory is disabled.
@@ -667,6 +976,217 @@ Deno.test({
         assert.deepEqual(
           preserved.map((r) => JSON.parse(String(r.owners_json))),
           [[laterReader, owner].sort()],
+        );
+        await t.step(
+          "personal webchat admission without a native memory grant",
+          async () => {
+            transcript.exec(`
+              ALTER TABLE session_nodes ADD COLUMN created_via;
+              ALTER TABLE session_nodes ADD COLUMN created_actor_type;
+              ALTER TABLE session_nodes ADD COLUMN created_actor_id;
+            `);
+            profiles.prepare("INSERT INTO user_profiles VALUES('retired',?)")
+              .run(profile);
+            await Deno.writeTextFile(
+              home + "/moon.toml",
+              `[master]\nprofile_id = "${profile}"\nmemory_principal = "${master}"\n[learning.l1]\nenabled = true\n`,
+            );
+            const memoryAudience = { kind: "owner-private", agentId: "main" };
+            const checks: WebchatCase[] = [
+              { label: "owner", owner: master },
+              { label: "guest", profile: guest, owner: "openclaw:" + guest },
+              // Stock chat.send can omit both current-input fields. A partial
+              // or explicitly empty projection cannot stand in for that case.
+              { label: "no-fields", projection: "absent", owner: master },
+              { label: "no-text", projection: "id-only" },
+              { label: "no-id", projection: "text-only" },
+              { label: "empty", projection: "empty" },
+              { label: "withdrawn", projection: "absent" },
+              { label: "wrong-text", changedText: true },
+              { label: "wrong-run", context: { runId: "other-run" } },
+              { label: "wrong-creator", creator: guest },
+              { label: "incognito", incognito: true },
+              { label: "inactive", inactive: true },
+              { label: "missing-time", timestamp: 0 },
+              { label: "internal", provenance: "internal_system" },
+              { label: "wrong-slot", slot: "memory-core" },
+              { label: "no-hook", context: { hookInvocation: undefined } },
+              { label: "retired", profile: "retired" },
+              { label: "shared-login", profile: "gateway-owner" },
+              { label: "partial-audience", context: { memoryAudience } },
+              {
+                label: "partial-guard",
+                context: { assertMemoryAudienceCurrent() {} },
+              },
+              {
+                label: "revoked",
+                context: {
+                  memoryAudience,
+                  assertMemoryAudienceCurrent() {
+                    throw new Error("synthetic revoked native grant");
+                  },
+                },
+              },
+            ];
+            const bindings = () =>
+              Number(
+                database.prepare(
+                  "SELECT count(*) AS n FROM privacy_admissions",
+                ).get()?.n,
+              );
+            const before = bindings(), reads = privateReads;
+            for (const item of checks) {
+              current = { plugins: { slots: { memory: item.slot ?? "none" } } };
+              const { request, ctx, key, turn } = webchatReceipt(
+                transcript,
+                item,
+                item.profile ?? profile,
+                history,
+              );
+              assert(key);
+              if (item.label === "withdrawn") {
+                // Withdraw the active event while Moon is resolving its
+                // principal. It must recheck the receipt before binding.
+                afterConfigRead = () => {
+                  transcript.prepare(
+                    "DELETE FROM session_transcript_active_events WHERE session_id=?",
+                  ).run(ctx.sessionId);
+                };
+              }
+              const calls = modelCalls;
+              pluginConfig.automaticRecall = false;
+              assert.equal(await prepare(request, ctx), undefined, item.label);
+              assert.equal(afterConfigRead, undefined, item.label);
+              assert.equal(modelCalls, calls, item.label);
+              const row = database.prepare(
+                "SELECT sender,owners_json,audience_json FROM privacy_admissions WHERE admission_key=?",
+              ).get(key);
+              if (!item.owner) {
+                assert.equal(row, undefined, item.label);
+                continue;
+              }
+              assert.equal(row?.sender, item.owner, item.label);
+              assert.equal(row.owners_json, JSON.stringify([item.owner]));
+              assert.equal(row.audience_json, row.owners_json);
+              assert.deepEqual(await engine.commitTurn(turn), {
+                status: "committed",
+              });
+              assert.deepEqual(await engine.commitTurn(turn), {
+                status: "duplicate",
+              });
+              const queued = database.prepare(`
+                SELECT d.body, j.status, j.attempts, a.kind, s.sender
+                FROM evidence_admissions b JOIN evidence_sessions e ON b.evidence_id=e.id
+                JOIN documents d ON d.id=e.document_id
+                JOIN speaker_memory_scopes s ON s.scope=d.scope
+                JOIN privacy_audiences a ON a.scope=s.audience_scope
+                JOIN l1_intake_jobs j ON j.evidence_id=e.id WHERE b.admission_key=?
+              `).all(key);
+              assert.deepEqual(
+                queued.map((q) => [
+                  q.body,
+                  q.status,
+                  q.attempts,
+                  q.kind,
+                  q.sender,
+                ]),
+                [["User:\n" + history, "pending", 0, "private", item.owner]],
+              );
+              // The same history request can retrieve private messages in a
+              // verified Discord DM. A personal webchat receipt only admits input.
+              pluginConfig.automaticRecall = true;
+              const packet = await prepare(request, ctx) as {
+                prependContext?: string;
+              } | undefined;
+              assert(
+                !cases.some((c) => packet?.prependContext?.includes(c.text)),
+              );
+              assert.equal(privateReads, reads);
+            }
+            assert.equal(bindings(), before + 3);
+          },
+        );
+        await t.step(
+          "a fresh worker cannot spend the same intake allowance twice",
+          async () => {
+            // Use the three queued WebChat questions above. Pick a fixture
+            // zone away from midnight so all ticks share a real civil day.
+            const zone = new Date().getUTCHours() >= 22
+              ? "Australia/Sydney"
+              : "UTC";
+            const setLimit = (limit: number) =>
+              Deno.writeTextFile(
+                home + "/moon.toml",
+                `[master]
+profile_id = "${profile}"
+memory_principal = "${master}"
+[learning.daily_calls]
+intake = ${limit}
+links = 0
+knowledge = 0
+review = 0
+[learning.l1]
+model = "fixture/primary"
+fallback_model = "fixture/backup"
+[learning.l2]
+timezone = "${zone}"
+`,
+              );
+            const models: string[] = [], failures: string[] = [];
+            const start = () =>
+              __moonTest.createLearningScheduler(
+                {
+                  ...api,
+                  logger: { error: (line: string) => failures.push(line) },
+                  runtime: {
+                    ...api.runtime,
+                    agent: {
+                      ...api.runtime.agent,
+                      runEmbeddedAgent(p: { model: string; prompt: string }) {
+                        assert(p.prompt.endsWith("User:\n" + history));
+                        models.push(p.model);
+                        const text = p.model === "primary"
+                          ? "malformed"
+                          : '{"eligible":false,"memories":[]}';
+                        return { payloads: [{ text }] };
+                      },
+                    },
+                  },
+                },
+                undefined,
+                { l1: true, l2: false },
+              );
+            const pending = () =>
+              database.prepare(
+                "SELECT attempts FROM l1_intake_jobs WHERE status='pending' ORDER BY evidence_id",
+              ).all().map((r) => r.attempts);
+            const usage = () =>
+              database.prepare(
+                "SELECT calls,fallbacks FROM learning_daily_calls WHERE kind='intake'",
+              ).all().map((r) => [r.calls, r.fallbacks]);
+            assert.deepEqual(pending(), [0, 0, 0]);
+            await setLimit(2);
+            for (let boot = 0; boot < 2; boot++) {
+              const worker = start();
+              await worker.tick();
+              await worker.stop();
+              assert.deepEqual(failures, []);
+              assert.deepEqual(models, ["primary", "backup"]);
+              assert.deepEqual(usage(), [[2, 1]]);
+              assert.deepEqual(pending(), [0, 0]);
+            }
+            // Exactly one new slot covers the next primary. Its invalid
+            // response cannot start a backup, and the failed job survives.
+            await setLimit(3);
+            const worker = start();
+            await worker.tick();
+            await worker.stop();
+            assert.deepEqual(models, ["primary", "backup", "primary"]);
+            assert.deepEqual(usage(), [[3, 1]]);
+            assert.deepEqual(pending(), [1, 0]);
+            assert.equal(failures.length, 1);
+            assert.match(failures[0], /phase=model code=backend_error/);
+          },
         );
       } finally {
         services.human = verifyHuman;

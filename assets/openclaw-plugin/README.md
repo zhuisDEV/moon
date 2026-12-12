@@ -1,6 +1,6 @@
 # Moon OpenClaw adapter
 
-The 2.10.0 candidate pairs with the schema-25 Moon binary and targets OpenClaw
+The 2.10.0 candidate pairs with the schema-28 Moon binary and targets OpenClaw
 2026.12.7 or later. Select the built-in engine for the on-demand vault.
 
 The development adapter offers `moon_search`, `moon_read`, `moon_links` and
@@ -10,7 +10,10 @@ binary for read-only access to explicit public facts and skills. Configure
 an explicit save or correction in a personally authenticated chat. Under the
 built-in engine, setting `learningEnabled: true` explicitly also starts a worker
 to drain admitted L1 jobs, judge links and run enabled nightly or weekly review.
-A weekly review has its own opt-in schedule and model-call budget.
+While discovery is running, Moon periodically rechecks the citations of existing
+links. A verified L1 turn may compare recent facts in the same speaker scope
+when the wording changes. [Model evaluation](../../docs/vault-judgement.md). A
+weekly review has its own opt-in schedule and model-call budget.
 [Weekly workflow](../../docs/vault-weekly.md) ·
 [Relationship workflow](../../docs/vault-links.md). Ordinary replies perform no
 automatic Moon recall. [Public vault](../../docs/public-vault.md) ·
@@ -20,7 +23,25 @@ The adapter also registers the `moon` context engine. When the profile selects
 that engine, the OpenClaw main model decides whether to recall saved facts,
 request original messages, flag an ambiguous reference or skip recall. Moon
 supplies the selected evidence within the current audience and packet budget,
-then records eligible completed turns for learning.
+then records eligible completed turns for learning. Set `automaticRecall: false`
+on this engine to keep verified intake while skipping pre-reply recall. Audience
+and delivery checks still apply. With recall enabled, direct answers and
+requested history take priority over single-hop connections. A link between
+direct hits preserves each hit's own history permissions.
+
+With the memory slot set to `none`, Moon verifies an active personal WebChat
+input against the exact run, non-incognito session, sender and human creator.
+This permits private learning from an accepted user entry. WebChat replies still
+have public-only recall.
+[Bilingual field pilot](../../docs/vault-field-pilot.md#bilingual-graph-pilot)
+
+For automatic maintenance in an isolated profile, initialise a fresh home with
+`config init --automatic`, review the configured model routes and set
+`learningEnabled: true`. Explicit `learning.auto_process_scopes` in `moon.toml`
+also allow the worker to prepare and submit eligible queued source and topic
+jobs for independent nightly review. The automatic preset also holds all L1 link
+proposals for that nightly check with `learning.l1.require_link_review`.
+[Automatic setup](../../docs/learning.md#automatic-learning-and-graph-maintenance)
 
 The released 2.9.5 engine requires the matching schema-21 binary and 2.9.5
 skill. See [audience rules and legacy review](../../docs/memory-privacy.md). For
@@ -155,17 +176,18 @@ existing route and L2 is disabled. The Astra starter uses `low` for L1 and
 readable UTF-8 files no larger than 64 KiB. Config is reloaded per completed
 turn and scheduler tick; in-flight work keeps its initial settings.
 
-To use source extraction, the owner must allow the optional `moon_source_learn`
-tool in the host tool policy and configure an explicit `moonHome`. Invoke it
-with `{"scope":"project:canary","source_key":"canary-learning"}`; the key is
-optional and scope is mandatory. The tool is available only to trusted owner
-contexts with V2 current-invocation authority. It reloads L1's enabled state,
-model, reasoning, fallback and timeout for each invocation; its fixed source
-prompt does not reuse the optional session-L1 prompt file. It reads at most 64
-KiB of body plus bounded provenance, disables model tools, and accepts only
-strict bounded JSON with exact verbatim quotes. It returns a review job ID and
-result hash without the captured text or lease token. Failures use fixed codes
-and release the current attempt when possible. The operator can inspect
+For interactive extraction, the owner must allow the optional
+`moon_source_learn` tool in the host tool policy and configure an explicit
+`moonHome`. Invoke it with
+`{"scope":"project:canary","source_key":"canary-learning"}`; the key is optional
+and scope is mandatory. The tool is available only to trusted owner contexts
+with V2 current-invocation authority. It reloads L1's enabled state, model,
+reasoning, fallback and timeout for each invocation; its fixed source prompt
+does not reuse the optional session-L1 prompt file. It reads at most 64 KiB of
+body plus bounded provenance, disables model tools, and accepts only strict
+bounded JSON with exact verbatim quotes. It returns a review job ID and result
+hash without the captured text or lease token. Failures use fixed codes and
+release the current attempt when possible. The operator can inspect
 `source learning status` and accept the exact hash. When the plugin explicitly
 enables learning and L2 is enabled, the tool enrols its new proposal for
 independent nightly model review. See the
@@ -180,7 +202,14 @@ an accepted source claim or parent fact exactly; generated statements cannot be
 promoted to facts. Interpretation/disagreement/question blocks stay labelled.
 The tool submits a review result and never calls `topic accept`. See
 [reviewed topics](../../docs/topics.md). Both optional tools are declared in the
-plugin manifest; neither adds scheduled source/topic processing.
+plugin manifest. Scheduled work has its own scope list.
+
+The automatic preset also sets four
+[daily call limits](../../docs/learning.md#daily-model-reservations). Each
+automatic worker lease and each additional fallback spends one reservation from
+its class. Check `learning status` for remaining capacity. Keep the plugin and
+binary versions matched. Manual tools and foreground calls remain outside these
+limits.
 
 On the verified native Codex setup, the `openai` provider uses OpenClaw's Codex
 plugin, the app's Codex binary, and `homeScope: "user"` with the existing user

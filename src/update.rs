@@ -2002,6 +2002,7 @@ const LEARNING_JOB_TABLES: &[(&str, &str, &str)] = &[
 // Supporting ledgers/dependencies are part of recoverable jobs too: preserving
 // a proposal while losing its dependency snapshot would not preserve its work.
 const LEARNING_CHECKPOINT_TABLES: &[(&str, &str)] = &[
+    ("learning_daily_calls", "json_array(day,kind)"),
     ("weekly_occurrences", "occurrence"),
     ("weekly_batches", "CAST(id AS TEXT)"),
     ("weekly_batch_sources", "json_array(batch_id,source_id)"),
@@ -2028,6 +2029,8 @@ const LEARNING_CHECKPOINT_TABLES: &[(&str, &str)] = &[
     ("weekly_topic_revisions", "revision_id"),
     ("vault_relationships", "json_array(from_id,to_id)"),
     ("relationship_jobs", "CAST(id AS TEXT)"),
+    ("relationship_pending", "CAST(document_id AS TEXT)"),
+    ("relationship_terms", "json_array(term,document_id)"),
     ("relationship_discovery", "CAST(singleton AS TEXT)"),
     (
         "relationship_discovery_windows",
@@ -5949,6 +5952,7 @@ done
         connection
             .execute_batch(concat!(
                 concat!(
+                    include_str!("../tests/fixtures/pre_graph_schema.sql"),
                     include_str!("../tests/fixtures/pre_weekly_schema.sql"),
                     include_str!("../tests/fixtures/pre_relationship_schema.sql")
                 ),

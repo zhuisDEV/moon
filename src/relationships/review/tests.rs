@@ -39,6 +39,131 @@ fn count(store: &Store, table: &str) -> i64 {
 }
 
 #[test]
+fn query_hints_use_scoped_postings_and_forget_withdrawn_records() {
+    let (_home, mut s) = fixture(&["Field test ZX91"]);
+    assert_eq!(l1(&mut s), idle());
+    let scope = s.public_memory_scope().unwrap();
+    let hints =
+        |s: &Store, scope: &str| hints_for_query(&s.connection, scope, "复查ZX91的校准").unwrap();
+    let found = hints(&s, &scope);
+    assert_eq!(found.len(), 1);
+    assert!(hints(&s, "another-scope").is_empty());
+    s.withdraw_publication(ACTOR, found[0]).unwrap();
+    assert!(hints(&s, &scope).is_empty());
+}
+
+#[test]
+fn stale_citation_is_repaired_only_by_an_independent_review() {
+    let (_home, mut s) = fixture(&["The north gate opens at nine.", "北门九点开放。"]);
+    let p = l1(&mut s);
+    let proposal = claim(&p, "related", "explicit", "evidence_supports");
+    assert_eq!(
+        propose(&mut s, id(&p), token(&p), proposal.clone()).unwrap()["status"],
+        "linked"
+    );
+    let reference = p["right"]["reference"].as_str().unwrap();
+    let due = |s: &Store| {
+        s.connection
+            .execute("UPDATE relationship_discovery SET audit_at_ms=0", [])
+            .unwrap()
+    };
+    let stats = |s: &Store| s.learning_status().unwrap()["relationship_jobs"]["audit"].clone();
+    due(&s);
+    assert_eq!(l1(&mut s), idle());
+    assert_eq!(stats(&s)["pairs_nominated"], 0);
+    assert_eq!(nightly(&mut s, FOLD_NIGHT, 1), idle());
+    // Split the first Han character. A failed checkpoint must also roll
+    // back the job transition, even when nominations have already run.
+    s.connection
+        .execute_batch(
+            "UPDATE vault_relationships SET from_start=1;
+         UPDATE relationship_discovery SET audit_at_ms=0;
+         CREATE TRIGGER fail_audit BEFORE UPDATE OF audit_checked ON relationship_discovery
+         BEGIN SELECT RAISE(ABORT,'test audit checkpoint failure'); END;",
+        )
+        .unwrap();
+    assert!(s.vault_public_relations(reference).unwrap().is_empty());
+    assert!(prepare(&mut s, "l1", 4, None, 300_000, None, false).is_err());
+    assert_eq!(count(&s, "relationship_jobs WHERE state='linked'"), 1);
+    assert_eq!(stats(&s)["pairs_nominated"], 0);
+    s.connection
+        .execute_batch("DROP TRIGGER fail_audit")
+        .unwrap();
+    assert_eq!(l1(&mut s), idle());
+    assert_eq!(stats(&s)["pairs_nominated"], 1);
+    let review = nightly(&mut s, FOLD_NIGHT, 1);
+    assert_eq!(review["phase"], "review");
+    assert_eq!(review["proposal"], proposal);
+    due(&s);
+    assert_eq!(l1(&mut s), idle());
+    assert_eq!(stats(&s)["pairs_nominated"], 1);
+    assert!(s.vault_public_relations(reference).unwrap().is_empty());
+    let verdict = json!({"decision":"accept","reason":"evidence_supports","proposal_hash":review["proposal_hash"]});
+    assert_eq!(
+        adjudicate(&mut s, id(&review), token(&review), verdict).unwrap()["status"],
+        "linked"
+    );
+    assert_eq!(
+        s.vault_public_relations(reference).unwrap()[0].citations[0].quote,
+        "北门九点开放。"
+    );
+    assert_eq!(count(&s, "vault_relationships"), 1);
+    assert_eq!(count(&s, "relationship_receipts"), 2);
+    assert_eq!(
+        propose(&mut s, id(&p), token(&p), proposal).unwrap()["status"],
+        "replayed"
+    );
+    due(&s);
+    assert_eq!(l1(&mut s), idle());
+    assert_eq!(stats(&s)["pairs_nominated"], 1);
+}
+
+#[test]
+fn audit_skips_corrupt_proposals_and_never_reverses_a_denial() {
+    let (_home, mut s) = fixture(&["The ferry is blue.", "The ferry sails daily."]);
+    let p = l1(&mut s);
+    let input = claim(&p, "related", "explicit", "evidence_supports");
+    propose(&mut s, id(&p), token(&p), input).unwrap();
+    let hash: String = s
+        .connection
+        .query_row("SELECT proposal_hash FROM relationship_jobs", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    s.connection
+        .execute_batch(
+            "UPDATE vault_relationships SET to_end=99999;
+         UPDATE relationship_jobs SET proposal_hash='bad';
+         UPDATE relationship_discovery SET audit_at_ms=0;",
+        )
+        .unwrap();
+    assert_eq!(l1(&mut s), idle());
+    assert_eq!(count(&s, "relationship_jobs WHERE state='linked'"), 1);
+    s.connection
+        .execute("UPDATE relationship_jobs SET proposal_hash=?1", [hash])
+        .unwrap();
+    s.connection
+        .execute("UPDATE relationship_discovery SET audit_at_ms=0", [])
+        .unwrap();
+    let review = nightly(&mut s, FOLD_NIGHT, 1);
+    let verdict = json!({"decision":"reject","reason":"spurious_similarity","proposal_hash":review["proposal_hash"]});
+    assert_eq!(
+        adjudicate(&mut s, id(&review), token(&review), verdict).unwrap()["status"],
+        "dismissed"
+    );
+    s.connection
+        .execute("UPDATE relationship_discovery SET audit_at_ms=0", [])
+        .unwrap();
+    assert_eq!(nightly(&mut s, "2026-04-06", 1), idle());
+    assert_eq!(count(&s, "relationship_receipts"), 2);
+    assert_eq!(count(&s, "relationship_jobs WHERE state='dismissed'"), 1);
+    assert_eq!(
+        s.learning_status().unwrap()["relationship_jobs"]["audit"]["pairs_nominated"],
+        1
+    );
+}
+
+#[test]
 fn simple_judgement_commits_once_and_direction_reverses() {
     let (_home, mut store) = fixture(&[
         "The library opens at nine.",
@@ -380,4 +505,321 @@ fn bounded_scan_rotates_beyond_the_first_window_of_unrelated_records() {
         }
     }
     assert!(found, "an older zero-overlap pair was never nominated");
+}
+
+#[test]
+fn distant_bilingual_matches_jump_a_backlog_without_duplicating_work() {
+    for (old, new) in [
+        (
+            "Méridien sapphire spectrometers operate in winter.",
+            "Switch the Méridien sapphire spectrometer off for summer.",
+        ),
+        ("北台紫镜每年校准", "入冬后复查紫镜的校准时间"),
+        (
+            "Survey ZX91 reports provisional results.",
+            "入冬后复查ZX91的校准时间",
+        ),
+        (
+            "Méridien的最新测量报告",
+            "Repeat the Méridien measurement next week.",
+        ),
+    ] {
+        let (home, mut s) = fixture(&[old]);
+        assert_eq!(l1(&mut s), idle());
+        for i in 0..90 {
+            s.publish_memory(ACTOR, "fact", &format!("Docket{i}"), None)
+                .unwrap();
+        }
+        let unrelated = l1(&mut s);
+        assert_eq!(unrelated["status"], "prepared");
+        assert!(count(&s, "relationship_jobs") > 1);
+        s.publish_memory(ACTOR, "fact", new, None).unwrap();
+        drop(s);
+        let mut s = Store::open(home.path().join("moon.sqlite"), 8).unwrap();
+        let pair = l1(&mut s);
+        assert_eq!(pair["left"]["text"], old);
+        assert_eq!(pair["right"]["text"], new);
+        assert_eq!(count(&s, "vault_relationships"), 0);
+        let decision = json!({"decision":"none","reason":"spurious_similarity"});
+        propose(&mut s, id(&pair), token(&pair), decision).unwrap();
+        // Replaying a change event and rechecking postings cannot reverse a judgement.
+        s.connection
+            .execute(
+                "UPDATE weekly_seen SET dirty=1,available_ms=available_ms+1 WHERE document_id=?1",
+                [pair["left"]["doc_id"].as_i64().unwrap()],
+            )
+            .unwrap();
+        for n in 0..16 {
+            let tx = s.connection.transaction().unwrap();
+            discover(&tx, now_ms() + n * 61_000).unwrap();
+            tx.commit().unwrap();
+        }
+        let results:(i64,String)=s.connection.query_row(
+            "SELECT count(*),min(state) FROM relationship_jobs WHERE left_id=?1 AND right_id=?2",
+            params![pair["left"]["doc_id"].as_i64().unwrap(),pair["right"]["doc_id"].as_i64().unwrap()],
+            |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(results, (1, "dismissed".to_string()));
+        assert_eq!(count(&s, "vault_relationships"), 0);
+    }
+}
+
+#[test]
+fn shared_identifiers_outrank_repeated_boilerplate_on_a_cold_index() {
+    let (_home, mut s) = fixture(&[
+        "Record BA101. The service team checks inventory each day and logs each deposit against the blue ledger before closing.",
+        "Record BA102. The service team checks inventory each day and logs each deposit against the blue ledger before closing.",
+        "Survey ZX91 reports provisional results.",
+        "Repeat the ZX91 measurement next week.",
+    ]);
+    let packet = l1(&mut s);
+    assert_eq!(
+        packet["left"]["text"],
+        "Survey ZX91 reports provisional results."
+    );
+    assert_eq!(
+        packet["right"]["text"],
+        "Repeat the ZX91 measurement next week."
+    );
+}
+
+#[test]
+fn both_l1_claim_orders_can_stop_without_sorting_the_backlog() {
+    let (_home, s) = fixture(&[]);
+    for oldest in [false, true] {
+        let sql = format!("EXPLAIN QUERY PLAN {}", l1_candidate_sql(oldest));
+        let plan = s
+            .connection
+            .prepare(&sql)
+            .unwrap()
+            .query_map([now_ms()], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(!plan.iter().any(|p| p.contains("TEMP B-TREE")), "{plan:?}");
+    }
+}
+
+#[test]
+fn busy_queues_pause_speculation_but_keep_indexing_and_matching_new_records() {
+    let (_home, mut s) = fixture(&["Survey ZX91"]);
+    for n in 0..90 {
+        s.publish_memory(ACTOR, "fact", &format!("Docket{n}"), None)
+            .unwrap();
+    }
+    for _ in 0..12 {
+        let tx = s.connection.transaction().unwrap();
+        discover(&tx, now_ms()).unwrap();
+        tx.commit().unwrap();
+    }
+    let waiting = count(&s, "relationship_jobs");
+    assert!((128..144).contains(&waiting));
+    for (stage, text) in [("l1", "Unrelated"), ("l2", "Different")] {
+        s.connection
+            .execute("UPDATE relationship_jobs SET state=?1", [stage])
+            .unwrap();
+        s.publish_memory(ACTOR, "fact", text, None).unwrap();
+        let tx = s.connection.transaction().unwrap();
+        discover(&tx, now_ms()).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(count(&s, "relationship_jobs"), waiting);
+    }
+    s.publish_memory(ACTOR, "fact", "Repeat ZX91", None)
+        .unwrap();
+    let p = l1(&mut s);
+    assert_eq!(p["left"]["text"], "Survey ZX91");
+    assert_eq!(p["right"]["text"], "Repeat ZX91");
+    assert_eq!(count(&s, "relationship_jobs"), waiting + 1);
+    assert_eq!(count(&s, "relationship_pending"), 0);
+}
+
+#[test]
+fn nightly_admission_reserves_an_oldest_slot_then_favours_strong_matches() {
+    for l2_only in [false, true] {
+        let (_home, mut s) = fixture(&["Azure", "Basalt", "Cobalt", "Denim"]);
+        let tx = s.connection.transaction().unwrap();
+        discover(&tx, now_ms()).unwrap();
+        tx.commit().unwrap();
+        let last = count(&s, "relationship_jobs");
+        assert!(last > 2);
+        s.connection
+            .execute(
+                "UPDATE relationship_jobs SET state=?1,priority=(id=?2)",
+                params![if l2_only { "l1" } else { "l2" }, last],
+            )
+            .unwrap();
+        let mut lease =
+            || prepare(&mut s, "l2", 2, Some(FOLD_NIGHT), 300_000, None, l2_only).unwrap();
+        assert_eq!(id(&lease()), 1);
+        assert_eq!(id(&lease()), last);
+        assert_eq!(lease(), idle());
+    }
+}
+
+#[test]
+fn stable_unrelated_corpus_converges_and_oldest_claims_have_a_turn() {
+    let (_home, mut s) = fixture(&[]);
+    for i in 0..28 {
+        s.publish_memory(ACTOR, "fact", &format!("UniqueCode{i}"), None)
+            .unwrap();
+    }
+    for n in 0..24 {
+        let tx = s.connection.transaction().unwrap();
+        discover(&tx, now_ms() + n * 61_000).unwrap();
+        tx.commit().unwrap();
+    }
+    let jobs = count(&s, "relationship_jobs");
+    assert!(jobs <= 28 * 4);
+    assert_eq!(count(&s, "relationship_pending"), 0);
+    for n in 24..36 {
+        let tx = s.connection.transaction().unwrap();
+        discover(&tx, now_ms() + n * 61_000).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(count(&s, "relationship_jobs"), jobs);
+    s.connection
+        .execute("UPDATE relationship_jobs SET priority=10 WHERE id<>1", [])
+        .unwrap();
+    for _ in 0..3 {
+        assert_ne!(id(&l1(&mut s)), 1);
+    }
+    assert_eq!(id(&l1(&mut s)), 1);
+}
+
+#[test]
+fn new_edges_nominate_a_bridge_but_do_not_assert_transitivity() {
+    let (_home, mut s) = fixture(&["Azure", "Basalt", "Cobalt", "Denim", "Ebony"]);
+    let first = l1(&mut s);
+    let mut jobs = vec![first];
+    loop {
+        let next = l1(&mut s);
+        if next == idle() {
+            break;
+        }
+        jobs.push(next);
+    }
+    // The two direct edges are within the local window. Their endpoints
+    // have no common terms and have not been offered as a pair.
+    assert!(
+        !jobs
+            .iter()
+            .any(|p| p["left"]["text"] == "Azure" && p["right"]["text"] == "Ebony")
+    );
+    for (l, r) in [("Azure", "Cobalt"), ("Cobalt", "Ebony")] {
+        let p = jobs
+            .iter()
+            .find(|p| p["left"]["text"] == l && p["right"]["text"] == r)
+            .unwrap();
+        let j = claim(p, "related", "explicit", "evidence_supports");
+        assert_eq!(
+            propose(&mut s, id(p), token(p), j).unwrap()["status"],
+            "linked"
+        );
+    }
+    assert_eq!(count(&s, "vault_relationships"), 2);
+    let bridge = l1(&mut s);
+    assert_eq!(bridge["left"]["text"], "Azure");
+    assert_eq!(bridge["right"]["text"], "Ebony");
+    assert_eq!(count(&s, "vault_relationships"), 2);
+    let result = propose(
+        &mut s,
+        id(&bridge),
+        token(&bridge),
+        json!({"decision":"none","reason":"insufficient_evidence"}),
+    )
+    .unwrap();
+    assert_eq!(result["status"], "dismissed");
+    assert_eq!(count(&s, "vault_relationships"), 2);
+}
+
+#[test]
+fn schema_26_rollback_backfill_and_existing_lease_are_atomic() {
+    let (home, mut s) = fixture(&["Sapphire", "Topaz"]);
+    let original = l1(&mut s);
+    let proposal = claim(&original, "related", "explicit", "evidence_supports");
+    s.connection
+        .execute_batch(include_str!("../../../tests/fixtures/pre_graph_schema.sql"))
+        .unwrap();
+    s.connection
+        .execute_batch(
+            "CREATE TRIGGER fail_graph BEFORE INSERT ON schema_migrations WHEN NEW.version=26
+         BEGIN SELECT RAISE(ABORT,'synthetic migration failure'); END;",
+        )
+        .unwrap();
+    drop(s);
+    let path = home.path().join("moon.sqlite");
+    assert!(Store::open(&path, 8).is_err());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        25
+    );
+    assert_eq!(db.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('relationship_pending','relationship_terms','graph_added','graph_priority')",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    db.execute_batch("DROP TRIGGER fail_graph").unwrap();
+    drop(db);
+    let mut s = Store::open(&path, 8).unwrap();
+    assert_eq!(
+        s.learning_status().unwrap()["relationship_jobs"]["pending_discovery"],
+        2
+    );
+    assert_eq!(l1(&mut s), idle());
+    assert_eq!(count(&s, "relationship_jobs"), 1);
+    assert_eq!(count(&s, "relationship_terms"), 2);
+    assert_eq!(
+        propose(&mut s, id(&original), token(&original), proposal).unwrap()["status"],
+        "linked"
+    );
+    let refs = s.vault_search("Sapphire").unwrap();
+    assert_eq!(refs[0].links.len(), 1);
+    assert_eq!(refs[0].links[0].reference, original["right"]["reference"]);
+    s.withdraw_publication(ACTOR, original["right"]["doc_id"].as_i64().unwrap())
+        .unwrap();
+    assert!(s.vault_search("Sapphire").unwrap()[0].links.is_empty());
+    assert_eq!(count(&s, "relationship_terms"), 1);
+}
+
+#[test]
+fn schema_27_rolls_back_the_entire_cursor_and_preserves_in_flight_reviews() {
+    let (home, mut store) = fixture(&["Quartz", "Crystal"]);
+    let job = prepare(&mut store, "l2", 4, Some(FOLD_NIGHT), 300_000, None, true).unwrap();
+    let proposal = claim(&job, "related", "inferred", "evidence_supports");
+    assert_eq!(
+        propose(&mut store, id(&job), token(&job), proposal).unwrap()["status"],
+        "queued"
+    );
+    let review = nightly(&mut store, FOLD_NIGHT, 4);
+    assert_eq!(review["phase"], "review");
+    let path = home.path().join("moon.sqlite");
+    let (undo_audit, _) = include_str!("../../../tests/fixtures/pre_graph_schema.sql")
+        .split_once("-- End of schema 26 fixture.")
+        .unwrap();
+    store.connection.execute_batch(undo_audit).unwrap();
+    store
+        .connection
+        .execute_batch(
+            "PRAGMA user_version=26;
+        CREATE TRIGGER fail_audit BEFORE INSERT ON schema_migrations WHEN NEW.version=27
+        BEGIN SELECT RAISE(ABORT,'synthetic migration failure'); END;",
+        )
+        .unwrap();
+    drop(store);
+    assert!(Store::open(&path, 8).is_err());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        26
+    );
+    assert_eq!(db.query_row("SELECT count(*) FROM pragma_table_info('relationship_discovery') WHERE name GLOB 'audit_*'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    db.execute_batch("DROP TRIGGER fail_audit").unwrap();
+    drop(db);
+    let mut store = Store::open(&path, 8).unwrap();
+    assert_eq!(
+        store.learning_status().unwrap()["relationship_jobs"]["audit"]["edges_checked"],
+        0
+    );
+    let accept = json!({"proposal_hash":review["proposal_hash"],"decision":"accept","reason":"evidence_supports"});
+    let receipt = adjudicate(&mut store, id(&review), token(&review), accept).unwrap();
+    assert_eq!(receipt["status"], "linked");
+    assert_eq!(count(&store, "vault_relationships"), 1);
 }

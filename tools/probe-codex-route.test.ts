@@ -517,6 +517,99 @@ Deno.test("smoke handles item completion before the turn response with exactly t
   }
 });
 
+Deno.test("vault preflight and isolation checks precede dispatch, and unsafe turns never reach the writer", async () => {
+  const reply = { id: "a", type: "agentMessage", text: '{"facts":[]}' };
+  for (
+    const [scenario, expected, attempts] of [
+      ["preflight", "preflight_ready", 0],
+      ["roots", "vault_isolation_changed", 0],
+      ["retry", "native_turn_error", 1],
+      ["tool", "unexpected_vault_output", 1],
+      ["duplicate", "unexpected_vault_output", 1],
+      ["valid", null, 1],
+    ] as const
+  ) {
+    let reserved = false;
+    const fake = new FakeProcess((request, fake) => {
+      if (request.method === "thread/start") {
+        fake.emit({
+          id: request.id,
+          result: {
+            thread: {
+              id: "t",
+              ephemeral: true,
+              path: null,
+              modelProvider: "openai",
+            },
+            model: "gpt-6-astra",
+            modelProvider: "openai",
+            cwd: "/tmp/probe",
+            approvalPolicy: "never",
+            sandbox: { type: "readOnly", networkAccess: false },
+            instructionSources: [],
+            runtimeWorkspaceRoots: scenario === "roots" ? ["/unexpected"] : [],
+          },
+        });
+      } else if (request.method === "mcpServerStatus/list") {
+        fake.emit({ id: request.id, result: { data: [], nextCursor: null } });
+      } else if (request.method === "turn/start") {
+        assert(reserved);
+        const items: unknown[] = [reply];
+        if (scenario === "tool") {
+          items.push({ id: "b", type: "commandExecution" });
+        }
+        if (scenario === "duplicate") items.push({ ...reply, id: "b" });
+        if (scenario === "retry") {
+          fake.emit({
+            method: "error",
+            params: { threadId: "t", willRetry: true, error: "DO_NOT_EMIT" },
+          });
+        }
+        const turn = { id: "turn", status: "completed", error: null, items };
+        fake.emit({ id: request.id, result: { turn } });
+        fake.emit({
+          method: "turn/completed",
+          params: { threadId: "t", turn },
+        });
+      } else fake.emit({ id: request.id, result: {} });
+    });
+    const client = new RpcClient(fake);
+    const collected: string[] = [];
+    try {
+      const error = await smokeTurn(
+        client,
+        "/tmp/probe",
+        "gpt-6-astra",
+        "low",
+        [],
+        1000,
+        undefined,
+        {
+          prompt: "Synthetic fixture",
+          beforeDispatch: () => {
+            if (scenario === "preflight") {
+              throw new ProbeError("preflight_ready");
+            }
+            reserved = true;
+            return Promise.resolve();
+          },
+          collect: (text) => collected.push(text),
+        },
+      ).then(() => null, safeFailure);
+      equal(error, expected ? { error: expected } : null);
+      equal(client.turnAttempts, attempts);
+      equal(collected, expected ? [] : [reply.text]);
+      equal(reserved, attempts === 1);
+      equal(
+        fake.requests.filter((r) => r.method === "turn/interrupt").length,
+        expected && attempts ? 1 : 0,
+      );
+    } finally {
+      await client.close();
+    }
+  }
+});
+
 Deno.test("RPC response deadline and stderr cap terminate safely", async () => {
   const idle = new RpcClient(new FakeProcess(() => {}));
   try {

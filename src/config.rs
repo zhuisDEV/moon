@@ -22,9 +22,17 @@ const STARTER_CONFIG: &str = r#"# Moon learning configuration. Authentication is
 
 [learning]
 observation_ttl_hours = 24
+# Allow automatic source extraction and topic compilation in these exact scopes.
+# This includes queued work and requires both L1 and nightly L2.
+auto_process_scopes = []
+# Optional background model reservations per local calendar day (L2 timezone).
+# Zero pauses that class. The automatic preset enables all four limits.
+# See the automatic setup guide for [learning.daily_calls].
 
 [learning.l1]
 enabled = true
+# Require independent nightly L2 approval before saving any L1 link.
+require_link_review = false
 model = "openai/gpt-6-astra"
 reasoning = "low"
 timeout_ms = 120000
@@ -35,7 +43,7 @@ max_output_tokens = 8192
 # prompt_file = "prompts/l1-distill.md"
 
 [learning.l2]
-# Enable after verifying the selected OpenClaw model and reviewing a dry run.
+# Verify your OpenClaw model route and budget before starting the worker.
 enabled = false
 model = "openai/gpt-6-astra"
 reasoning = "xhigh"
@@ -137,15 +145,30 @@ pub(crate) fn is_discord_id(id: &str) -> bool {
 #[serde(default, deny_unknown_fields)]
 pub struct LearningConfig {
     pub observation_ttl_hours: u32,
+    pub auto_process_scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_calls: Option<DailyCalls>,
     pub l1: L1Config,
     pub l2: L2Config,
     pub weekly: WeeklyConfig,
+}
+
+/// Separate pools so speculative graph work cannot exhaust intake capacity.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DailyCalls {
+    pub intake: u32,
+    pub links: u32,
+    pub knowledge: u32,
+    pub review: u32,
 }
 
 impl Default for LearningConfig {
     fn default() -> Self {
         Self {
             observation_ttl_hours: 24,
+            auto_process_scopes: Vec::new(),
+            daily_calls: None,
             l1: L1Config::default(),
             l2: L2Config::default(),
             weekly: WeeklyConfig::default(),
@@ -157,6 +180,7 @@ impl Default for LearningConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct L1Config {
     pub enabled: bool,
+    pub require_link_review: bool,
     pub model: Option<String>,
     pub reasoning: Option<String>,
     pub fallback_model: Option<String>,
@@ -171,6 +195,7 @@ impl Default for L1Config {
     fn default() -> Self {
         Self {
             enabled: true,
+            require_link_review: false,
             model: None,
             reasoning: None,
             fallback_model: None,
@@ -331,6 +356,51 @@ pub fn validate(home: &Path) -> Result<ResolvedConfig> {
 
 /// Atomically create an owner-only starter file without replacing existing data.
 pub fn init(home: &Path) -> Result<ResolvedConfig> {
+    create_config(home, STARTER_CONFIG)
+}
+
+/// Explicit opt-in for a new home. Use the starter's routes and budgets,
+/// with independent review of every proposed relationship.
+pub fn init_automatic(home: &Path, scopes: &[String]) -> Result<ResolvedConfig> {
+    validate_scopes(scopes)?;
+    let mut plan = STARTER_CONFIG.parse::<toml_edit::DocumentMut>()?;
+    let mut daily = toml_edit::Table::new();
+    for (kind, calls) in [
+        ("intake", 64),
+        ("links", 24),
+        ("knowledge", 8),
+        ("review", 32),
+    ] {
+        daily[kind] = toml_edit::value(calls);
+    }
+    plan["learning"]["daily_calls"] = toml_edit::Item::Table(daily);
+    for stage in ["l1", "l2", "weekly"] {
+        plan["learning"][stage]["enabled"] = toml_edit::value(true);
+    }
+    plan["learning"]["l1"]["require_link_review"] = toml_edit::value(true);
+    let names: toml_edit::Array = scopes.iter().map(String::as_str).collect();
+    plan["learning"]["auto_process_scopes"] = toml_edit::value(names);
+    create_config(home, &plan.to_string())
+}
+
+fn validate_scopes(scopes: &[String]) -> Result<()> {
+    anyhow::ensure!(
+        scopes.len() <= 16,
+        "learning.auto_process_scopes allows up to 16 exact scopes"
+    );
+    for (i, scope) in scopes.iter().enumerate() {
+        anyhow::ensure!(
+            !scope.contains(['*', '?'])
+                && !scope.starts_with('-')
+                && !scopes[..i].contains(scope)
+                && crate::sources::validate_identity(scope, false).is_ok(),
+            "learning.auto_process_scopes must contain distinct, valid exact scope names"
+        );
+    }
+    Ok(())
+}
+
+fn create_config(home: &Path, contents: &str) -> Result<ResolvedConfig> {
     let path = absolute_path(&home.join("moon.toml"))?;
     let parent = path.parent().context("moon.toml parent is unavailable")?;
     if fs::symlink_metadata(&path).is_ok() {
@@ -342,7 +412,7 @@ pub fn init(home: &Path) -> Result<ResolvedConfig> {
         .tempfile_in(parent)
         .context("could not stage moon.toml")?;
     staged
-        .write_all(STARTER_CONFIG.as_bytes())
+        .write_all(contents.as_bytes())
         .context("could not write moon.toml")?;
     staged
         .as_file()
@@ -360,6 +430,29 @@ pub fn init(home: &Path) -> Result<ResolvedConfig> {
 
 impl LearningConfig {
     fn validate(&mut self, base: &Path) -> Result<()> {
+        validate_scopes(&self.auto_process_scopes)?;
+        if let Some(limits) = self.daily_calls {
+            anyhow::ensure!(
+                [limits.intake, limits.links, limits.knowledge, limits.review]
+                    .into_iter()
+                    .all(|n| n <= 10_000),
+                "learning.daily_calls must specify 0..10000 calls per class"
+            );
+            anyhow::ensure!(
+                self.l2.timezone.parse::<chrono_tz::Tz>().is_ok(),
+                "learning.l2.timezone is not a recognised IANA timezone"
+            );
+        }
+        anyhow::ensure!(
+            self.auto_process_scopes.is_empty() || self.l1.enabled && self.l2.enabled,
+            "learning.auto_process_scopes requires enabled L1 and L2"
+        );
+        if self.l1.enabled && self.l1.require_link_review {
+            anyhow::ensure!(
+                self.l2.enabled,
+                "learning.l1.require_link_review requires enabled L2 when L1 is enabled"
+            );
+        }
         check_bounds(
             "learning.observation_ttl_hours",
             self.observation_ttl_hours.into(),

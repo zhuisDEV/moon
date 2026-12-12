@@ -337,6 +337,13 @@ impl Store {
             "output_schema":{"schema_version":1,"claims":[{"quote":"Exact complete statement","start_byte":null,"valid_until_ms":null}]},
             "automatic_acceptance":false});
         if !request.preview {
+            if !crate::learning::budget::claim(
+                &tx,
+                self.worker_budget,
+                crate::learning::budget::Kind::Knowledge,
+            )? {
+                return Ok(crate::learning::budget::exhausted());
+            }
             let token = id("slt_");
             tx.execute("UPDATE source_learning_jobs SET status='leased',attempts=attempts+1,attempt_token=?2,lease_until_ms=?3,last_error=NULL,failure_code=NULL,updated_at_ms=?4 WHERE job_id=?1",params![job.id,token,now+request.lease_ms,now])?;
             result["lease_token"] = json!(token);

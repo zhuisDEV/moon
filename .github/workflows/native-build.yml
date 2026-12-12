@@ -96,7 +96,7 @@ jobs:
           --binary target/release/moon
           --minimum-os-version "$MINIMUM_OS_VERSION"
           --database-schema-min 6
-          --database-schema-max 25
+          --database-schema-max 28
           --legacy-skill-only
           --output-dir target/unsigned-release
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
@@ -118,10 +118,15 @@ jobs:
           trap 'rm -rf "$fixture"' EXIT
           tar -xzf "${archives[0]}" -C "$fixture"
           binary="$fixture/moon-release/bin/moon"
-          LD_BIND_NOW=1 "$binary" --home "$fixture/runtime" --json init > /dev/null
-          LD_BIND_NOW=1 "$binary" --home "$fixture/runtime" --json health > /dev/null
+          runtime=(--home "$fixture/runtime" --database "$fixture/runtime/state/moon.sqlite" --json)
+          LD_BIND_NOW=1 "$binary" "${runtime[@]}" init > /dev/null
+          LD_BIND_NOW=1 "$binary" "${runtime[@]}" health > /dev/null
           if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
             sh tools/test-openclaw-adapter.sh "$binary"
+            deno run --no-config --no-remote --no-prompt --allow-read --allow-write \
+              --allow-run="$binary" tools/vault-history.ts "$binary" --replay
+            deno run --no-config --no-remote --no-prompt --allow-read --allow-write \
+              --allow-run="$binary" tools/vault-history.ts "$binary" --replay --bounded
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: inputs.package

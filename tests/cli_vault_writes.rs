@@ -207,6 +207,7 @@ fn schema_23_preserves_saved_receipts_and_rolls_back_all_review_tables_together(
     let receipt = write(home, &key, message, None).unwrap();
     let conn = Connection::open(db(home)).unwrap();
     conn.execute_batch(concat!(
+        include_str!("fixtures/pre_graph_schema.sql"),
         include_str!("fixtures/pre_weekly_schema.sql"),
         include_str!("fixtures/pre_relationship_schema.sql")
     ))
@@ -258,6 +259,7 @@ fn migration_from_21_preserves_public_references_and_rolls_back_on_failure() {
     drop(store);
     let c = Connection::open(db(home)).unwrap();
     c.execute_batch(concat!(
+        include_str!("fixtures/pre_graph_schema.sql"),
         include_str!("fixtures/pre_weekly_schema.sql"),
         include_str!("fixtures/pre_relationship_schema.sql")
     ))
@@ -517,8 +519,11 @@ fn schema_24_migrates_existing_links_and_originals_atomically() {
     let before = serde_json::to_value(store.vault_search("vermilion").unwrap()).unwrap();
     drop(store);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("fixtures/pre_weekly_schema.sql"))
-        .unwrap();
+    conn.execute_batch(concat!(
+        include_str!("fixtures/pre_graph_schema.sql"),
+        include_str!("fixtures/pre_weekly_schema.sql")
+    ))
+    .unwrap();
     conn.execute_batch(
         "CREATE TRIGGER deny24 BEFORE INSERT ON schema_migrations WHEN NEW.version=24
         BEGIN SELECT RAISE(ABORT,'schema rollback fixture'); END",
@@ -617,8 +622,11 @@ fn schema_25_preserves_weekly_history_without_fabricating_older_receipts() {
         .clone();
     drop(store);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("fixtures/pre_audit_schema.sql"))
-        .unwrap();
+    conn.execute_batch(concat!(
+        include_str!("fixtures/pre_graph_schema.sql"),
+        include_str!("fixtures/pre_audit_schema.sql")
+    ))
+    .unwrap();
     conn.execute_batch(
         "CREATE TRIGGER deny_audit_upgrade BEFORE INSERT ON schema_migrations WHEN NEW.version=25
         BEGIN SELECT RAISE(ABORT,'fixture'); END",

@@ -360,7 +360,12 @@ impl Store {
                 audience_scopes,
             )?
             .into_iter()
-            .filter(|hit| is_relevant_search_hit(&request.query, hit))
+            .filter(|hit| {
+                (audience_scopes.is_some()
+                    && hit.lexical_rank.is_some()
+                    && chat_literal_match(&request.query, &hit.content) == Some(true))
+                    || is_relevant_search_hit(&request.query, hit)
+            })
             .collect::<Vec<_>>();
 
         let relevant_ids = hits
@@ -889,6 +894,7 @@ impl Store {
                  WHERE d.id = ?1
                    AND d.active = 1
                    AND m.superseded_by IS NULL
+                   AND (NOT ?3 OR m.valid_from_ms IS NULL OR m.valid_from_ms <= ?2)
                    AND (m.valid_until_ms IS NULL OR m.valid_until_ms > ?2)",
                 params![document_id, now_ms(), audience_filtered],
                 |row| {
@@ -1606,7 +1612,65 @@ fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f)
 }
 
+// Preserve codes such as "RM-728" across script boundaries ("型号RM-728的").
+// Test these against the original text before stemming or typo matching.
+pub(crate) fn identifier_tokens(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+        .map(|code| code.trim_matches(['-', '_']))
+        .filter(|code| {
+            code.len() <= 64
+                && code.starts_with(|c: char| c.is_ascii_alphabetic())
+                && code.bytes().any(|b| b.is_ascii_digit())
+        })
+}
+
+// FTS5's unicode61 keeps a whole unspaced Han sentence as one token. Only
+// match a complete phrase or identifier. None leaves ordinary words, including
+// any surrounding words in a mixed query, to the usual relevance checks.
+fn chat_literal_match(query: &str, content: &str) -> Option<bool> {
+    let phrase = query.trim();
+    if phrase.chars().all(is_cjk) && phrase.chars().nth(1).is_some() && content.contains(phrase) {
+        return Some(true);
+    }
+    if phrase.bytes().any(|b| b.is_ascii_digit()) {
+        for code in identifier_tokens(phrase) {
+            if !identifier_tokens(content).any(|word| word.eq_ignore_ascii_case(code)) {
+                return Some(false);
+            }
+            if code == phrase {
+                return Some(true);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn chat_fallback_score(query: &str, content: &str) -> Option<f64> {
+    if let Some(matched) = chat_literal_match(query, content) {
+        return matched.then_some(1.0);
+    }
+    fuzzy_context_score(query, content)
+}
+
 pub(crate) fn reference_terms(value: &str) -> Vec<String> {
+    let words = value
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !term.chars().any(is_cjk));
+    reference_terms_from_words(value, words)
+}
+
+// A nomination may use an identifier adjacent to Chinese words ("复查ZX91的").
+// Keep existing reference relevance and deferred-learning thresholds unchanged.
+pub(crate) fn relationship_terms(value: &str) -> Vec<String> {
+    let words = value.split(|c: char| !c.is_alphanumeric() || is_cjk(c));
+    reference_terms_from_words(value, words)
+}
+
+fn reference_terms_from_words<'a>(
+    value: &str,
+    words: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
     // Generic question/request words are neither subjects nor evidence. CJK
     // bigrams permit overlap inside an unsegmented Chinese question; no fuzzy
     // edit matching is used for these two-character terms.
@@ -1621,9 +1685,8 @@ pub(crate) fn reference_terms(value: &str) -> Vec<String> {
         "summarize",
         "compare",
     ];
-    let mut terms = value
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|term| !term.chars().any(is_cjk))
+    let mut terms = words
+        .filter(|term| !term.is_empty())
         .map(str::to_lowercase)
         // Filter before stemming: "does" otherwise becomes "doe" and can
         // accidentally act as a named-entity anchor in a natural question.
@@ -1767,21 +1830,22 @@ fn terms_match(left: &str, right: &str) -> bool {
     if left == right {
         return true;
     }
-    let length = left.chars().count().max(right.chars().count());
-    let allowed = match length {
+    let left_len = left.chars().count();
+    let right_len = right.chars().count();
+    let allowed = match left_len.max(right_len) {
         0..=4 => 0,
         5..=7 => 1,
         _ => 2,
     };
-    allowed > 0 && bounded_damerau_levenshtein(left, right, allowed).is_some()
+    // Reject impossible distances before allocating character buffers.
+    allowed > 0
+        && left_len.abs_diff(right_len) <= allowed
+        && bounded_damerau_levenshtein(left, right, allowed).is_some()
 }
 
 fn bounded_damerau_levenshtein(left: &str, right: &str, limit: usize) -> Option<usize> {
     let left = left.chars().collect::<Vec<_>>();
     let right = right.chars().collect::<Vec<_>>();
-    if left.len().abs_diff(right.len()) > limit {
-        return None;
-    }
     let mut previous_previous = vec![0usize; right.len() + 1];
     let mut previous = (0..=right.len()).collect::<Vec<_>>();
     for (left_index, left_character) in left.iter().enumerate() {
@@ -2193,6 +2257,23 @@ mod tests {
             "astro.faith Lilacsky chart API",
             "Call the Lilacsky chart API through astro.faith."
         ));
+    }
+
+    #[test]
+    fn fuzzy_length_cutoffs_count_characters_in_both_directions() {
+        for (left, right, expected) in [
+            ("星空", "星空", true),
+            ("星空", "星空图", false),
+            ("星空图表", "星空图表集", true),
+            ("星空图表", "星空图表全集", false),
+            ("星空图表全集", "星空图表全集新版", true),
+            ("星空图表全集", "星空图表全集新版本", false),
+            ("méridien", "méridnei", true),
+            ("méridien", "méridien北", true),
+        ] {
+            assert_eq!(super::terms_match(left, right), expected);
+            assert_eq!(super::terms_match(right, left), expected);
+        }
     }
 
     #[test]

@@ -354,3 +354,157 @@ fn bounded_private_packet_keeps_the_original_and_reacts_to_new_evidence() {
     assert_eq!(recent.originals[1].quote, correction);
     assert_ne!(recent.revision, full.revision);
 }
+
+#[test]
+fn correction_renominates_an_older_peer_without_carrying_over_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().join("moon.sqlite"), 8).unwrap();
+    let (a, rev) = explicit(&mut s, ACTOR, "The archive is open until noon.", None);
+    let (b, _) = explicit(&mut s, ACTOR, "The period applies on weekdays.", None);
+    let initial = review::prepare(&mut s, "l1", 1, None, 60_000, None, false).unwrap();
+    let left = &initial["left"]["originals"][0];
+    let right = &initial["right"]["originals"][0];
+    let saved = review::propose(
+        &mut s,
+        initial["job_id"].as_i64().unwrap(),
+        initial["lease_token"].as_str().unwrap(),
+        json!({"decision":"link","reason":"evidence_supports","kind":"related","basis":"explicit",
+        "direction":"right_to_left","left_reference":left["reference"],"left_quote":left["quote"],
+        "right_reference":right["reference"],"right_quote":right["quote"]}),
+    )
+    .unwrap();
+    assert_eq!(saved["status"], "linked");
+    let scope = initial["left"]["scope"].as_str().unwrap();
+    assert_eq!(s.vault_relations(scope, b).unwrap().len(), 1);
+    for i in 0..6 {
+        explicit(&mut s, ACTOR, &format!("Background note {i}."), None);
+    }
+    let (new_id, _) = explicit(&mut s, ACTOR, "Closing time is five.", Some(&rev));
+    assert!(s.vault_relations(scope, b).unwrap().is_empty());
+    let count: i64 = s
+        .connection
+        .query_row(
+            "SELECT count(*) FROM relationship_terms WHERE document_id=?1",
+            [a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    let pending = review::prepare(&mut s, "l1", 1, None, 60_000, None, false).unwrap();
+    assert_eq!(pending["left"]["doc_id"], b);
+    assert_eq!(pending["right"]["doc_id"], new_id);
+    assert!(s.vault_relations(scope, b).unwrap().is_empty());
+}
+
+fn audit_tick(s: &mut Store) -> serde_json::Value {
+    s.connection
+        .execute("UPDATE relationship_discovery SET audit_at_ms=0", [])
+        .unwrap();
+    review::prepare(s, "l1", 1, None, 60_000, None, false).unwrap();
+    s.learning_status().unwrap()["relationship_jobs"]["audit"].clone()
+}
+
+#[test]
+fn audit_rotates_past_a_busy_hub_and_recovers_missing_correction_events() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("moon.sqlite");
+    let mut s = Store::open(&path, 8).unwrap();
+    let (old, rev) = explicit(&mut s, ACTOR, "The path opens at noon.", None);
+    let old = fetch(&s, old).unwrap();
+    let mut peers = Vec::new();
+    for n in 0..9 {
+        let (id, _) = explicit(&mut s, ACTOR, &format!("Landmark {n}."), None);
+        let peer = fetch(&s, id).unwrap();
+        let (a, b) = if n % 2 == 0 {
+            (&old, &peer)
+        } else {
+            (&peer, &old)
+        };
+        record(&s, a, b, &judge(a, b, "related")).unwrap();
+        peers.push(peer);
+    }
+    let (new, _) = explicit(&mut s, ACTOR, "Open from sunrise.", Some(&rev));
+    // Simulate missed change notifications with the normal idle scan still
+    // on cooldown. The audit can recover peers beyond the two quick probes.
+    s.connection.execute_batch(
+        "DELETE FROM relationship_pending;
+         UPDATE relationship_discovery SET completed_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER);"
+    ).unwrap();
+    let first = audit_tick(&mut s);
+    assert_eq!(first["edges_checked"], 8);
+    assert_eq!(first["pairs_nominated"], 8);
+    // New edges and unprocessed work must not extend the in-flight pass.
+    let (other, _) = explicit(&mut s, OTHER, "Landmark 9.", None);
+    let (a, b) = (&peers[0], &peers[1]);
+    record(&s, a, b, &judge(a, b, "related")).unwrap();
+    // Simulate a historic cross-scope row. The auditor must ignore it.
+    s.connection
+        .execute(
+            "UPDATE vault_relationships SET to_id=?1 WHERE from_id=?2 AND to_id=?3",
+            rusqlite::params![other, a.doc_id, b.doc_id],
+        )
+        .unwrap();
+    drop(s);
+    let mut s = Store::open(&path, 8).unwrap();
+    review::prepare(&mut s, "l1", 1, None, 60_000, None, false).unwrap();
+    assert_eq!(
+        s.learning_status().unwrap()["relationship_jobs"]["audit"]["edges_checked"],
+        8
+    );
+    let second = audit_tick(&mut s);
+    assert_eq!(second["edges_checked"], 9);
+    assert_eq!(second["pairs_nominated"], 9);
+    assert_eq!(audit_tick(&mut s)["edges_checked"], 17);
+    let last = audit_tick(&mut s);
+    assert_eq!(last["edges_checked"], 19);
+    assert_eq!(last["pairs_nominated"], 9);
+    let jobs: (i64, i64) = s.connection.query_row(
+        "SELECT count(*) FILTER (WHERE right_id=?1),count(*) FILTER (WHERE left_id=?2 OR right_id=?2)
+         FROM relationship_jobs", rusqlite::params![new, other], |r| Ok((r.get(0)?, r.get(1)?))
+    ).unwrap();
+    assert_eq!(jobs, (9, 0));
+    assert!(s.vault_relations(&old.scope, new).unwrap().is_empty());
+}
+
+#[test]
+fn audit_preserves_withdrawn_sources_and_nominates_the_restored_generation_once() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = Store::open(home.path().join("moon.sqlite"), 8).unwrap();
+    let (_, a) = claim(&mut s, "report", "First observation.", "external_document");
+    let (_, b) = claim(&mut s, "survey", "Second observation.", "external_document");
+    let (a, b) = (fetch(&s, a).unwrap(), fetch(&s, b).unwrap());
+    record(&s, &a, &b, &judge(&a, &b, "supports")).unwrap();
+    let change = |s: &mut Store, withdraw| {
+        let state = s.source_state(EXT, "report").unwrap();
+        s.source_set_withdrawn(
+            EXT,
+            "report",
+            state["revision_id"].as_str().unwrap(),
+            state["generation"].as_i64().unwrap(),
+            withdraw,
+            "test audit",
+        )
+        .unwrap();
+    };
+    change(&mut s, true);
+    assert_eq!(audit_tick(&mut s)["pairs_nominated"], 0);
+    assert!(fetch(&s, a.doc_id).is_none());
+    change(&mut s, false);
+    let current = fetch(&s, a.doc_id).unwrap();
+    assert_ne!(current.revision, a.revision);
+    for _ in 0..2 {
+        assert_eq!(audit_tick(&mut s)["pairs_nominated"], 1);
+    }
+    assert!(s.vault_relations(EXT, a.doc_id).unwrap().is_empty());
+    let previous: String = s
+        .connection
+        .query_row("SELECT from_revision FROM vault_relationships", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(previous, a.revision);
+    let work = review::prepare(&mut s, "l2", 1, Some("2026-04-06"), 60_000, None, false).unwrap();
+    assert_eq!(work["phase"], "propose");
+    assert_eq!(work["left"]["revision"], current.revision);
+    assert_eq!(work["right"]["revision"], b.revision);
+}

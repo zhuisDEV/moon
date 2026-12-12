@@ -1,8 +1,9 @@
 //! Read-only agent access to explicitly published wording.
 use crate::Store;
 use crate::chunking::sha256_hex;
-use crate::memory::fuzzy_context_score;
+use crate::memory::chat_fallback_score;
 use crate::publication::MAX_PUBLICATION_BYTES;
+use crate::relationships::{Relation, linked_neighbours};
 use crate::store::safe_fts_queries;
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -14,10 +15,13 @@ const EXCERPT_CHARS: usize = 320;
 const PUBLICATION_URI: &str = "memory://publication/";
 // Shared by search, fuzzy fallback and exact reads. A matching scope or a
 // publication-shaped URI alone cannot grant access.
+// CROSS JOIN keeps SQLite from starting with every fact and skill, then
+// sorting them. The fuzzy fallback can walk the URI index in order and stop
+// after 2,000 eligible publications. FTS and exact reads still seek by ID/URI.
 const PUBLIC_RECORDS: &str = "
     SELECT d.id,d.source_uri,d.body,m.memory_kind FROM documents d
     JOIN memory_publications p ON p.document_id=d.id
-    JOIN memory_items m ON m.document_id=d.id AND m.identity_scope=d.scope
+    CROSS JOIN memory_items m ON m.document_id=d.id AND m.identity_scope=d.scope
     JOIN privacy_audiences a ON a.scope=d.scope AND a.kind='public'
     WHERE d.source_kind='memory' AND m.memory_kind IN ('fact','skill')
       AND length(CAST(d.body AS BLOB)) BETWEEN 1 AND ?1
@@ -30,6 +34,8 @@ pub struct VaultMatch {
     pub reference: String,
     pub kind: String,
     pub excerpt: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Relation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -58,13 +64,17 @@ impl Store {
         let mut records = Vec::new();
         for (uri, chunk) in hits {
             if let Some(nonce) = uri.strip_prefix(PUBLICATION_URI)
-                && let Some(record) = public_record(&snapshot, nonce)?
+                && let Some((id, record)) = public_record_with_id(&snapshot, nonce)?
                 && record.text.contains(&chunk)
             {
                 records.push(VaultMatch {
                     reference: record.reference,
                     kind: record.kind,
                     excerpt: match_excerpt(&chunk, query),
+                    links: linked_neighbours(&snapshot, id, 2)?
+                        .into_iter()
+                        .map(|(_, relation)| relation)
+                        .collect(),
                 });
             }
         }
@@ -124,14 +134,15 @@ fn public_fts(snapshot: &Transaction<'_>, expression: &str) -> Result<Vec<(Strin
 fn public_fuzzy(snapshot: &Transaction<'_>, query: &str) -> Result<Vec<(String, String)>> {
     let sql = format!(
         "WITH published AS ({PUBLIC_RECORDS})
-         SELECT source_uri,body FROM published ORDER BY source_uri LIMIT 2000"
+         SELECT source_uri,body FROM published WHERE source_uri GLOB '{PUBLICATION_URI}*'
+         ORDER BY source_uri LIMIT 2000"
     );
     let mut statement = snapshot.prepare_cached(&sql)?;
     let mut rows = statement.query([MAX_PUBLICATION_BYTES as i64])?;
     let mut scored = Vec::new();
     while let Some(row) = rows.next()? {
         let body: String = row.get(1)?;
-        if let Some(score) = fuzzy_context_score(query, &body) {
+        if let Some(score) = chat_fallback_score(query, &body) {
             scored.push((score, (row.get(0)?, body)));
         }
     }
@@ -155,33 +166,45 @@ pub(crate) fn public_record(
     snapshot: &Transaction<'_>,
     nonce: &str,
 ) -> Result<Option<VaultRecord>> {
+    Ok(public_record_with_id(snapshot, nonce)?.map(|(_, record)| record))
+}
+
+fn public_record_with_id(
+    snapshot: &Transaction<'_>,
+    nonce: &str,
+) -> Result<Option<(i64, VaultRecord)>> {
     if !lower_hex(nonce, 32) {
         return Ok(None);
     }
     let uri = format!("{PUBLICATION_URI}{nonce}");
     // Reapply the current chat visibility predicate even for a previously issued
     // citation. Only the approved wording and kind may cross the tool boundary.
+    // The URI is already text. The cast stops SQLite from recompiling the
+    // cached visibility query on every changed binding.
     let sql = format!(
         "WITH published AS ({PUBLIC_RECORDS})
-        SELECT memory_kind,body FROM published WHERE source_uri=?2"
+        SELECT id,memory_kind,body FROM published WHERE source_uri=CAST(?2 AS TEXT)"
     );
-    let row: Option<(String, String)> = snapshot
+    let row: Option<(i64, String, String)> = snapshot
         .prepare_cached(&sql)?
         .query_row(params![MAX_PUBLICATION_BYTES as i64, uri], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
         .optional()?;
-    let Some((kind, text)) = row else {
+    let Some((id, kind, text)) = row else {
         return Ok(None);
     };
     // Use the publication nonce instead of the vault-wide sequential row ID.
     // Bind the revision to this publication and its exact kind and wording.
     let digest = sha256_hex(&serde_json::to_string(&(&uri, &kind, &text))?);
-    Ok(Some(VaultRecord {
-        reference: format!("moon:pub:{nonce}:{digest}"),
-        kind,
-        text,
-    }))
+    Ok(Some((
+        id,
+        VaultRecord {
+            reference: format!("moon:pub:{nonce}:{digest}"),
+            kind,
+            text,
+        },
+    )))
 }
 
 fn match_excerpt(chunk: &str, query: &str) -> String {

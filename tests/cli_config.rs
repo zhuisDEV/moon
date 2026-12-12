@@ -37,6 +37,7 @@ fn absent_config_preserves_legacy_defaults_and_does_not_create_a_home() {
     assert_eq!(shown["present"], false);
     assert_eq!(shown["learning"]["observation_ttl_hours"], 24);
     assert_eq!(shown["learning"]["l1"]["enabled"], true);
+    assert_eq!(shown["learning"]["l1"]["require_link_review"], false);
     assert_eq!(shown["learning"]["l2"]["enabled"], false);
     for stage in ["l1", "l2"] {
         for field in [
@@ -223,6 +224,7 @@ fn starter_is_private_valid_and_never_overwrites_existing_configuration() {
     let home = temp.path().join("new-runtime");
     let created = output(&home, "init");
     assert_eq!(created["present"], true);
+    assert_eq!(created["learning"]["l1"]["require_link_review"], false);
     assert_eq!(created["learning"]["l1"]["model"], "openai/gpt-6-astra");
     assert_eq!(created["learning"]["l1"]["reasoning"], "low");
     assert_eq!(created["learning"]["l2"]["model"], "openai/gpt-6-astra");
@@ -260,6 +262,7 @@ fn unknown_fields_and_wrong_types_fail_without_disclosing_source_text() {
         "[learning.l2]\nprivate_marker = 'never-print-this-secret'",
         "[learning.l1]\ndaily_at = 'never-print-this-secret'",
         "[learning.l1]\nenabled = 'never-print-this-secret'",
+        "[learning.l1]\nrequire_link_review = 'never-print-this-secret'",
         "[learning.l2]\ntimeout_ms = 'never-print-this-secret'",
         "[learning.l2]\nenabled = true\n[learning.l2]\nenabled = false # never-print-this-secret",
         "[learning.l1]\nmodel = 'never-print-this-secret",
@@ -719,4 +722,126 @@ fn concurrent_first_turns_can_enroll_only_one_sender_per_channel_account() {
             assert_eq!(result["matches"], rows[0]["sender_id"] == sender);
         }
     });
+}
+
+#[test]
+fn independent_link_review_requires_nightly_l2_only_while_l1_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = home.join("moon.toml");
+    // Existing files retain their earlier behaviour even with both stages on.
+    let legacy = "[learning.l1]\nenabled=true\n[learning.l2]\nenabled=true";
+    fs::write(&path, legacy).unwrap();
+    assert_eq!(
+        output(home, "validate")["learning"]["l1"]["require_link_review"],
+        false
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+
+    fs::write(
+        &path,
+        "[learning.l1]\nrequire_link_review=true\n[learning.weekly]\nenabled=true",
+    )
+    .unwrap();
+    for action in ["show", "validate"] {
+        moon(home)
+            .arg(action)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "learning.l1.require_link_review requires enabled L2",
+            ));
+    }
+    fs::write(
+        &path,
+        "[learning.l1]\nenabled=false\nrequire_link_review=true",
+    )
+    .unwrap();
+    let plan = output(home, "validate");
+    assert_eq!(plan["learning"]["l1"]["require_link_review"], true);
+    assert_eq!(plan["learning"]["l2"]["enabled"], false);
+    assert_eq!(
+        plan["learning"]["auto_process_scopes"],
+        serde_json::json!([])
+    );
+
+    // Disabling L1 cannot bypass the separate source/compilation requirements.
+    fs::write(
+        &path,
+        "[learning]\nauto_process_scopes=['notes']\n\
+         [learning.l1]\nenabled=false\nrequire_link_review=true\n\
+         [learning.l2]\nenabled=true",
+    )
+    .unwrap();
+    moon(home)
+        .arg("validate")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "learning.auto_process_scopes requires enabled L1 and L2",
+        ));
+    assert!(!home.join("state").exists());
+}
+
+#[test]
+fn automatic_setup_is_explicit_scoped_and_never_replaces_existing_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("automated");
+    moon(&home)
+        .args(["init", "--auto-process-scope", "notes"])
+        .assert()
+        .failure();
+    moon(&home)
+        .args(["init", "--automatic", "--auto-process-scope", "*"])
+        .assert()
+        .failure();
+    assert!(!home.exists());
+    moon(&home)
+        .args([
+            "init",
+            "--automatic",
+            "--auto-process-scope",
+            "notes",
+            "--auto-process-scope",
+            "项目:甲",
+        ])
+        .assert()
+        .success();
+    let plan = output(&home, "validate");
+    for stage in ["l1", "l2", "weekly"] {
+        assert_eq!(plan["learning"][stage]["enabled"], true);
+    }
+    assert_eq!(plan["learning"]["l1"]["require_link_review"], true);
+    assert_eq!(
+        plan["learning"]["auto_process_scopes"],
+        serde_json::json!(["notes", "项目:甲"])
+    );
+    assert!(!home.join("state").exists());
+    moon(&home).args(["init", "--automatic"]).assert().failure();
+    assert_eq!(output(&home, "show"), plan);
+    for value in ["['*']", "['a','a']", "[' a']", "['']", "['a?']"] {
+        fs::write(
+            home.join("moon.toml"),
+            format!("[learning]\nauto_process_scopes={value}\n[learning.l2]\nenabled=true"),
+        )
+        .unwrap();
+        moon(&home).arg("validate").assert().failure();
+    }
+    fs::write(
+        home.join("moon.toml"),
+        "[learning]\nauto_process_scopes=['notes']",
+    )
+    .unwrap();
+    moon(&home).arg("validate").assert().failure();
+    let empty = dir.path().join("empty");
+    moon(&empty)
+        .args(["init", "--automatic"])
+        .assert()
+        .success();
+    let plan = output(&empty, "validate");
+    assert_eq!(plan["learning"]["l1"]["require_link_review"], true);
+    assert_eq!(
+        plan["learning"]["auto_process_scopes"],
+        serde_json::json!([])
+    );
 }

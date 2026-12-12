@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use moon::learning::DistillBatchProposal;
+use moon::learning::budget::{Kind, WorkerBudget};
 use moon::redaction::redact_text;
 use moon::{
     ContextRequest, DistillInput, EmbeddingProvider, EvidenceInput, HashEmbedding, IngestDocument,
@@ -31,6 +32,10 @@ struct Cli {
     /// Fixed vector dimensions for this database.
     #[arg(long, env = "MOON_EMBEDDING_DIMENSIONS", default_value_t = 384)]
     dimensions: usize,
+
+    // Adapter snapshot. Rust also checks the current cap at lease acquisition.
+    #[arg(long, global = true, hide = true)]
+    worker_limit: Option<u32>,
 
     /// Emit machine-readable JSON.
     #[arg(long, global = true)]
@@ -176,8 +181,15 @@ enum ConfigCommand {
     Show,
     /// Check settings without opening or creating the database.
     Validate,
-    /// Create a starter moon.toml; never replace an existing file.
-    Init,
+    /// Create a starter moon.toml without replacing an existing file.
+    Init {
+        /// Enable L1 learning, nightly L2 and weekly organisation in the new file.
+        #[arg(long)]
+        automatic: bool,
+        /// Enrol queued and future source/topic jobs in this exact scope. Repeatable.
+        #[arg(long = "auto-process-scope", requires = "automatic")]
+        scopes: Vec<String>,
+    },
     /// Pin the first verified sender for one channel account to the configured Master.
     EnrollMasterChannel {
         #[arg(long)]
@@ -803,6 +815,11 @@ struct ReviewAttempt {
 
 #[derive(Debug, Subcommand)]
 enum LearningCommand {
+    /// Reserve a separate automatic model fallback against the daily allowance.
+    ReserveFallback {
+        #[arg(long, value_enum)]
+        kind: Kind,
+    },
     /// Check whether an embedding worker can claim a chunk now, without loading a model.
     EmbeddingReady,
     /// Inspect the weekly organisation backlog and the latest occurrence.
@@ -867,7 +884,13 @@ enum LearningCommand {
         before_ms: Option<i64>,
     },
     /// Submit a detached proposer's judgement on the leased originals.
-    LinkPropose(ReviewAttempt),
+    LinkPropose {
+        #[command(flatten)]
+        attempt: ReviewAttempt,
+        /// Preserve stricter review requested when the worker began this attempt.
+        #[arg(long)]
+        require_review: bool,
+    },
     /// Independently review a fingerprinted relationship proposal.
     LinkReview(ReviewAttempt),
     /// Release an unsuccessful relationship model attempt.
@@ -941,6 +964,11 @@ enum LearningCommand {
         query: Option<String>,
         #[arg(long)]
         query_stdin: bool,
+        /// Allow recent same-speaker facts for this leased L1 turn if lexical lookup misses.
+        #[arg(long, requires = "l1_lease")]
+        l1_session: Option<String>,
+        #[arg(long, requires = "l1_session")]
+        l1_lease: Option<String>,
         #[arg(long)]
         scope: String,
         #[arg(long, default_value_t = 32)]
@@ -1360,7 +1388,16 @@ fn run(cli: Cli) -> Result<()> {
         let config = match args.command {
             ConfigCommand::Show => moon::config::load(&home)?,
             ConfigCommand::Validate => moon::config::validate(&home)?,
-            ConfigCommand::Init => moon::config::init(&home)?,
+            ConfigCommand::Init {
+                automatic,
+                ref scopes,
+            } => {
+                if automatic {
+                    moon::config::init_automatic(&home, scopes)?
+                } else {
+                    moon::config::init(&home)?
+                }
+            }
             ConfigCommand::EnrollMasterChannel {
                 ref profile_id,
                 ref channel,
@@ -1394,11 +1431,15 @@ fn run(cli: Cli) -> Result<()> {
     ) {
         return emit(&Store::master_discord_principals(&database)?, cli.json);
     }
+    let worker_budget = cli
+        .worker_limit
+        .map(|limit| WorkerBudget::new(&moon::config::load(&home)?.learning, limit))
+        .transpose()?;
     if let Command::Source(args) = &cli.command {
-        return run_source(&database, cli.dimensions, args);
+        return run_source(&database, cli.dimensions, args, worker_budget);
     }
     if let Command::Topic(args) = &cli.command {
-        return run_topic(&database, cli.dimensions, args);
+        return run_topic(&database, cli.dimensions, args, worker_budget);
     }
     if matches!(&cli.command, Command::Health) {
         let store = Store::open_existing(&database, cli.dimensions)?;
@@ -1452,6 +1493,9 @@ fn run(cli: Cli) -> Result<()> {
         Store::open(&database, cli.dimensions)?
     };
 
+    if let Some(policy) = worker_budget {
+        store.set_worker_budget(policy);
+    }
     match cli.command {
         Command::Vault(args) => match args.command {
             VaultCommand::AuditExport { scope, output } => {
@@ -1739,7 +1783,15 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Learning(args) => {
             let review_link = matches!(&args.command, LearningCommand::LinkReview(_));
+            let worker_review = matches!(
+                &args.command,
+                LearningCommand::LinkPropose {
+                    require_review: true,
+                    ..
+                }
+            );
             let outcome = match args.command {
+                LearningCommand::ReserveFallback { kind } => store.reserve_fallback(kind)?,
                 LearningCommand::EmbeddingReady => {
                     serde_json::json!({"ready":store.has_ready_embeddings()?})
                 }
@@ -1807,12 +1859,17 @@ fn run(cli: Cli) -> Result<()> {
                     before_ms,
                     l2_only,
                 )?,
-                LearningCommand::LinkPropose(attempt) | LearningCommand::LinkReview(attempt) => {
+                LearningCommand::LinkPropose { attempt, .. }
+                | LearningCommand::LinkReview(attempt) => {
                     let input =
                         serde_json::from_str(&read_bounded_stdin("relationship judgement")?)
                             .map_err(|_| anyhow::anyhow!("invalid relationship judgement"))?;
                     let command = if review_link {
                         moon::relationships::review::adjudicate
+                    } else if moon::config::load(&home)?.learning.l1.require_link_review
+                        || worker_review
+                    {
+                        moon::relationships::review::propose_for_review
                     } else {
                         moon::relationships::review::propose
                     };
@@ -1878,19 +1935,36 @@ fn run(cli: Cli) -> Result<()> {
                 LearningCommand::Related {
                     query,
                     query_stdin: _,
+                    l1_session,
+                    l1_lease,
                     scope,
                     limit,
                     max_chars,
-                } => store.learning_related(
+                } => store.learning_related_for_turn(
                     &scope,
                     &read_explicit_content(query, None)?,
                     limit,
                     max_chars,
+                    l1_session.as_deref().zip(l1_lease.as_deref()),
                 )?,
                 LearningCommand::Deferred { after_id, limit } => {
                     store.learning_deferred(after_id, limit)?
                 }
-                LearningCommand::Status => store.learning_status()?,
+                LearningCommand::Status => {
+                    let mut status = store.learning_status()?;
+                    // Queue diagnostics must remain accessible even when the
+                    // operator needs to fix an invalid configuration.
+                    match moon::config::load(&home) {
+                        Ok(cfg) if cfg.learning.daily_calls.is_some() => {
+                            status["daily_calls"] = store.daily_call_status(&cfg.learning)?;
+                        }
+                        Err(_) => {
+                            status["daily_calls"] = serde_json::json!({"status":"invalid_config"})
+                        }
+                        _ => {}
+                    }
+                    status
+                }
             };
             emit(&outcome, cli.json)
         }
@@ -2232,7 +2306,12 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-fn run_source(database: &Path, dimensions: usize, args: &SourceArgs) -> Result<()> {
+fn run_source(
+    database: &Path,
+    dimensions: usize,
+    args: &SourceArgs,
+    worker_budget: Option<WorkerBudget>,
+) -> Result<()> {
     let outcome = match &args.command {
         SourceCommand::Import {
             scope,
@@ -2271,7 +2350,9 @@ fn run_source(database: &Path, dimensions: usize, args: &SourceArgs) -> Result<(
             let mut store = open_source_store(database, dimensions, false)?;
             store.source_delete_apply(scope, key, expected_plan_hash)?
         }
-        SourceCommand::Learning(args) => run_source_learning(database, dimensions, &args.command)?,
+        SourceCommand::Learning(args) => {
+            run_source_learning(database, dimensions, &args.command, worker_budget)?
+        }
         command => {
             let store = open_source_store(database, dimensions, true)?;
             match command {
@@ -2342,6 +2423,7 @@ fn run_source_learning(
     database: &Path,
     dimensions: usize,
     command: &SourceLearningCommand,
+    worker_budget: Option<WorkerBudget>,
 ) -> Result<serde_json::Value> {
     match command {
         SourceLearningCommand::Submit {
@@ -2375,6 +2457,9 @@ fn run_source_learning(
             preview,
         } => {
             let mut store = open_source_store(database, dimensions, *preview)?;
+            if let Some(policy) = worker_budget {
+                store.set_worker_budget(policy);
+            }
             store.source_learning_prepare(&moon::source_learning::SourcePrepareRequest {
                 scope: scope.clone(),
                 key: key.clone(),
@@ -2425,7 +2510,12 @@ fn run_source_learning(
     }
 }
 
-fn run_topic(database: &Path, dimensions: usize, args: &TopicArgs) -> Result<()> {
+fn run_topic(
+    database: &Path,
+    dimensions: usize,
+    args: &TopicArgs,
+    worker_budget: Option<WorkerBudget>,
+) -> Result<()> {
     use moon::topics::{TopicInput, TopicPrepareRequest, TopicProposalInput};
     let open = |read_only| {
         open_source_store(database, dimensions, read_only)
@@ -2474,13 +2564,19 @@ fn run_topic(database: &Path, dimensions: usize, args: &TopicArgs) -> Result<()>
             max_bytes,
             lease_ms,
             preview,
-        } => open(*preview)?.topic_prepare(&TopicPrepareRequest {
-            scope: scope.clone(),
-            key: key.clone(),
-            max_bytes: *max_bytes,
-            lease_ms: *lease_ms,
-            preview: *preview,
-        })?,
+        } => {
+            let mut store = open(*preview)?;
+            if let Some(policy) = worker_budget {
+                store.set_worker_budget(policy);
+            }
+            store.topic_prepare(&TopicPrepareRequest {
+                scope: scope.clone(),
+                key: key.clone(),
+                max_bytes: *max_bytes,
+                lease_ms: *lease_ms,
+                preview: *preview,
+            })?
+        }
         TopicCommand::Get { scope, key } => open(true)?.topic_get(scope, key)?,
         TopicCommand::List { scope, limit } => open(true)?.topic_list(scope, *limit)?,
         TopicCommand::History { scope, key, limit } => {
