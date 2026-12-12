@@ -187,7 +187,61 @@ impl Store {
     }
 }
 
+// Order by publication and chunk before taking five different records.
+// Grouping the entire join in SQLite is expensive even for selective lookups.
+fn indexed_matches(
+    snapshot: &Transaction<'_>,
+    query: &VaultQuery,
+    expression: &str,
+) -> Result<Vec<(String, String)>> {
+    let sql = format!(
+        "WITH published AS ({PUBLIC_RECORDS})
+             SELECT p.source_uri,c.content FROM chunk_fts
+             JOIN chunks c ON c.id=chunk_fts.rowid
+             JOIN published p ON p.id=c.document_id AND instr(p.body,c.content)>0
+             WHERE chunk_fts MATCH ?2 ORDER BY p.source_uri,c.ordinal"
+    );
+    let mut stmt = snapshot.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params![MAX_PUBLICATION_BYTES as i64, expression])?;
+    let mut full = Vec::new();
+    while let Some(row) = rows.next()? {
+        let uri: String = row.get(0)?;
+        if full.last().is_some_and(|(last, _)| *last == uri) {
+            continue;
+        }
+        let chunk: String = row.get(1)?;
+        if (!query.codes.is_empty() || !query.han_phrases.is_empty())
+            && query.score(&chunk)
+                != Some(LITERAL_SCORE + query.words.len() + query.han_phrases.len())
+        {
+            continue;
+        }
+        full.push((uri, chunk));
+        if full.len() == SEARCH_LIMIT {
+            break;
+        }
+    }
+    Ok(full)
+}
+
 fn public_matches(snapshot: &Transaction<'_>, query: &VaultQuery) -> Result<Vec<(String, String)>> {
+    // Prefer complete matches. A lone Han phrase needs a literal search: an
+    // indexed word must not hide the same phrase in an unsegmented sentence.
+    // Leave identifiers out of the index intersection and check them in the
+    // original wording, including ones directly adjacent to Han characters.
+    let terms = query
+        .words
+        .iter()
+        .filter(|w| !query.codes.contains(*w))
+        .chain(&query.han_phrases)
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>();
+    if !terms.is_empty() && (query.han_phrases.is_empty() || terms.len() > 1) {
+        let full = indexed_matches(snapshot, query, &terms.join(" AND "))?;
+        if !full.is_empty() || (query.codes.is_empty() && terms.len() == 1) {
+            return Ok(full);
+        }
+    }
     // unicode61 conflates RM-728 with RM_728 and can hide identifiers next
     // to Han text. Check whole codes in approved wording before limiting hits.
     if let Some(code) = query.codes.first() {
@@ -210,38 +264,6 @@ fn public_matches(snapshot: &Transaction<'_>, query: &VaultQuery) -> Result<Vec<
             }
         }
         return Ok(best.into_iter().map(|(_, uri, body)| (uri, body)).collect());
-    }
-    if query.han_phrases.is_empty() {
-        // Use the index intersection first. A full match avoids visiting broad
-        // postings for each individual search term on an otherwise selective query.
-        let expression = query
-            .words
-            .iter()
-            .map(|w| format!("\"{w}\""))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let sql = format!(
-            "WITH published AS ({PUBLIC_RECORDS})
-             SELECT p.source_uri,c.content,min(c.ordinal) FROM chunk_fts
-             JOIN chunks c ON c.id=chunk_fts.rowid
-             JOIN published p ON p.id=c.document_id AND instr(p.body,c.content)>0
-             WHERE chunk_fts MATCH ?2 GROUP BY p.source_uri ORDER BY p.source_uri LIMIT ?3"
-        );
-        let mut stmt = snapshot.prepare_cached(&sql)?;
-        // SQLite selects c.content from the row supplying min(ordinal).
-        let full = stmt
-            .query_map(
-                params![
-                    MAX_PUBLICATION_BYTES as i64,
-                    expression,
-                    SEARCH_LIMIT as i64
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        if !full.is_empty() || query.words.len() == 1 {
-            return Ok(full);
-        }
     }
     // Count different subject terms per eligible record. Repetitions in a chunk or across
     // overlapping chunks get one vote, and private documents never contribute statistics.

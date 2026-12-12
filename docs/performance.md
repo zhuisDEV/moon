@@ -70,6 +70,28 @@ single run checks for regressions. Differences between machines or runs can
 reflect background load. See [judgement measurements](vault-judgement.md) for
 separate end-to-end CLI and model timings.
 
+## Schema 28 public lookup
+
+The 12 December 2026 comparison used the release-mode
+[public benchmark](../examples/vault_public_benchmark.rs) on an Apple M1 Mac.
+Each synthetic publication occupied one chunk. The lexical SQLite store had 384
+configured dimensions and used no embedding provider. The two runs kept
+per-query timing samples to identify slow searches. After three warm-ups per
+query, each run rotated ten targets over 16 rounds. Times are warm in-process
+p50 / p95 in milliseconds.
+
+| Publications | Initial 2.10.0 lookup | Indexed intersection |
+| ------------ | --------------------: | -------------------: |
+| 1,000        |         0.600 / 1.549 |        0.065 / 0.071 |
+| 10,000       |         0.602 / 5.861 |        0.053 / 0.067 |
+
+Queries with two spaced Han terms previously scanned every publication. Complete
+matches now use the index first. A code paired with ordinary words can use those
+words to narrow its search while still checking the literal code. Each run at
+each size gave 160 correct first hits, 160 correct exact reads and 48 correct
+abstentions. These measurements exclude model and Gateway time. A lone code or
+unsegmented Han substring can still require a full literal scan.
+
 ## Earlier measurement protocol
 
 Moon reports warm query latency through `benchmark`. Performance claims must

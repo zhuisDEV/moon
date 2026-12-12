@@ -367,6 +367,32 @@ fn public_codes_are_literal_even_when_fts_collapses_separators() {
     }
     assert!(store.vault_search("pickup RM-729").unwrap().is_empty());
     assert!(store.vault_search("RM-728 RM_728").unwrap().is_empty());
+    let plain = "Pickup RM-728 at reception.";
+    store.publish_memory(ACTOR, "fact", plain, None).unwrap();
+    for query in ["RM-728", "pickup RM-728"] {
+        let hits = store.vault_search(query).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|h| h.excerpt == target));
+        assert!(hits.iter().any(|h| h.excerpt == plain));
+    }
+}
+
+#[test]
+fn multi_term_han_search_prefers_complete_matches_and_keeps_literal_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = Store::open(root.path().join("state/moon.sqlite"), 8).unwrap();
+    let full = "北站：紫镜 标定 仅限白天。";
+    let part = "库房的紫镜放在左侧。";
+    for text in [part, full, "北站的标定指南"] {
+        s.publish_memory(ACTOR, "fact", text, None).unwrap();
+    }
+    let hits = s.vault_search("紫镜 标定").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].excerpt, full);
+    let hits = s.vault_search("紫镜").unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().any(|h| h.excerpt == part));
+    assert_eq!(s.vault_search("紫镜 左侧").unwrap()[0].excerpt, part);
 }
 
 #[test]
