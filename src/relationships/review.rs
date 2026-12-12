@@ -26,6 +26,37 @@ pub(crate) fn pair_hash(left_revision: &str, right_revision: &str) -> Result<Str
     digest(&(left_revision, right_revision))
 }
 
+/// Personal tools can follow one supported edge after a separate approval.
+/// Projecting an edge validates both original quotes. The caller must still
+/// check whether the reader can open the returned heads in this snapshot.
+pub(crate) fn reviewed_peers(tx: &Transaction<'_>, id: i64) -> Result<Vec<i64>> {
+    let Some(anchor) = endpoint(tx, id)? else {
+        return Ok(Vec::new());
+    };
+    let mut approved = tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM relationship_jobs j
+         JOIN relationship_receipts r ON r.job_id=j.id
+         WHERE j.left_id=?1 AND j.right_id=?2 AND j.snapshot_hash=?3
+           AND j.state='linked' AND r.command='review' AND r.outcome='linked')",
+    )?;
+    let mut ids = Vec::new();
+    for (peer, link) in super::current_neighbours(tx, &anchor, 2)? {
+        if link.disposition != "supported" {
+            continue;
+        }
+        let (a, b) = if id < peer.doc_id {
+            (&anchor, &peer)
+        } else {
+            (&peer, &anchor)
+        };
+        let hash = pair_hash(&a.revision, &b.revision)?;
+        if approved.query_row(params![a.doc_id, b.doc_id, hash], |r| r.get::<_, bool>(0))? {
+            ids.push(peer.doc_id);
+        }
+    }
+    Ok(ids)
+}
+
 struct Pair {
     left: Endpoint,
     right: Endpoint,

@@ -1,13 +1,13 @@
 //! A changed record nominates a small set of peers. A nomination is never an
 //! edge. Only an evidence-backed judgement can write vault_relationships.
 use super::{Endpoint, endpoint, pair_hash};
-use crate::memory::{identifier_tokens, relationship_terms};
+use crate::memory::{filtered_relationship_terms, identifier_tokens, relationship_terms};
 use crate::relationships::current_neighbours;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ANCHORS: usize = 8;
 const MAX_PEERS: usize = 6;
@@ -19,14 +19,33 @@ struct Term {
     identifier: bool,
 }
 
+fn has_separator(code: &str) -> bool {
+    code.contains(['-', '_'])
+}
+
 // Each scope has a separate vocabulary. Use the same stemmer, stop words and
 // Chinese bigrams as retrieval. There is no extra plaintext copy of the record.
 fn terms(scope: &str, text: &str) -> Vec<Term> {
     let prefix = Sha256::new()
         .chain_update(scope.as_bytes())
         .chain_update([0]);
-    let mut terms: Vec<_> = relationship_terms(text)
+    // Use a single, unstemmed term for RM-728. Its fragments are neither
+    // independent subject words nor evidence of a match with RM_728.
+    let mut codes = BTreeSet::new();
+    for code in identifier_tokens(text).filter(|code| has_separator(code)) {
+        codes.insert(code.to_ascii_lowercase());
+        if codes.len() == MAX_TERMS {
+            break;
+        }
+    }
+    let words = if codes.is_empty() {
+        relationship_terms(text)
+    } else {
+        filtered_relationship_terms(text, has_separator)
+    };
+    let mut terms: Vec<_> = codes
         .into_iter()
+        .chain(words)
         .filter(|t| t.len() <= 64 && !t.chars().all(char::is_numeric))
         .map(|t| {
             let identifier =
@@ -45,26 +64,25 @@ fn terms(scope: &str, text: &str) -> Vec<Term> {
     terms
 }
 
-fn index(tx: &Transaction<'_>, anchor: &Endpoint, terms: &[Term], distant: bool) -> Result<()> {
+fn index(
+    tx: &Transaction<'_>,
+    id: i64,
+    revision: &str,
+    terms: &[Term],
+    distant: bool,
+) -> Result<()> {
     let keys: Vec<_> = terms.iter().map(|t| t.key).collect();
-    tx.execute(
-        "DELETE FROM relationship_terms WHERE document_id=?1",
-        [anchor.doc_id],
-    )?;
+    tx.execute("DELETE FROM relationship_terms WHERE document_id=?1", [id])?;
     tx.execute(
         "INSERT OR IGNORE INTO relationship_terms(term,document_id)
                 SELECT value,?1 FROM json_each(?2)",
-        params![anchor.doc_id, serde_json::to_string(&keys)?],
+        params![id, serde_json::to_string(&keys)?],
     )?;
     tx.execute(
         "INSERT INTO relationship_discovery_windows(document_id,before_id,indexed_revision)
                 VALUES(?1,?3,?2) ON CONFLICT(document_id) DO UPDATE SET
                 before_id=excluded.before_id,indexed_revision=excluded.indexed_revision",
-        params![
-            anchor.doc_id,
-            anchor.revision,
-            if distant { anchor.doc_id } else { 0 }
-        ],
+        params![id, revision, if distant { id } else { 0 }],
     )?;
     Ok(())
 }
@@ -276,7 +294,13 @@ fn visit(
         )
         .optional()?
         .flatten();
-    let updated = indexed.as_deref() != Some(&anchor.revision);
+    // Refresh affected postings on the normal bounded scan of older vaults.
+    // This marker belongs to the index only. Evidence and pair hashes stay valid.
+    let tagged = identifier_tokens(&anchor.text)
+        .any(has_separator)
+        .then(|| format!("codes:{}", anchor.revision));
+    let revision = tagged.as_deref().unwrap_or(&anchor.revision);
+    let updated = indexed.as_deref() != Some(revision);
     if !updated && queued_ms.is_none() {
         if sample {
             explore(tx, &anchor, now, bounded)?;
@@ -293,7 +317,7 @@ fn visit(
     let probe = Sha256::digest(id.to_le_bytes())[0] % 8;
     if updated {
         let keys = terms(&anchor.scope, &anchor.text);
-        index(tx, &anchor, &keys, !bounded || probe == 0)?;
+        index(tx, id, revision, &keys, !bounded || probe == 0)?;
         let ranked = lexical(tx, Some(id), &keys, bounded)?;
         for (i, (other, score)) in ranked.into_iter().take(3).enumerate() {
             // A lone common phrase merits at most one attempt, and only

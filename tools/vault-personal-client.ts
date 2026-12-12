@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { dirname, join } from "node:path";
+import { textOf } from "./vault-baseline-provider.ts";
 
 export function proxyHeaders(g: { url: string; token: string }) {
   return {
@@ -15,7 +16,12 @@ export function proxyHeaders(g: { url: string; token: string }) {
 export async function personalClient(
   g: { url: string; token: string },
   launcher: string,
-  options: { displayName?: string; timeoutMs?: number } = {},
+  options: {
+    agentId?: string;
+    visibility?: "draft";
+    displayName?: string;
+    timeoutMs?: number;
+  } = {},
 ) {
   const { buildId, version } = JSON.parse(
     await Deno.readTextFile(join(dirname(launcher), "dist/build-info.json")),
@@ -32,7 +38,9 @@ export async function personalClient(
     id?: string;
     ok?: boolean;
     event?: string;
+    error?: { message?: string };
     payload?: {
+      messages?: { role: string; content: unknown; model?: string }[];
       nonce?: string;
       ts?: number;
       key?: string;
@@ -40,6 +48,7 @@ export async function personalClient(
       state?: string;
       type?: string;
       status?: string;
+      errorMessage?: string;
     };
   };
   const listeners = new Set<(f: Frame) => void>();
@@ -73,7 +82,28 @@ export async function personalClient(
       result = wait((f) => f.type === "res" && f.id === id);
     ws.send(JSON.stringify({ type: "req", id, method, params }));
     const f = await result;
-    if (!f.ok || !f.payload) throw Error("Fixture Gateway refused " + method);
+    if (!f.ok || !f.payload) {
+      const message = String(f.error?.message ?? "").toLowerCase();
+      const categories = [
+        "model",
+        "scope",
+        "forbidden",
+        "unsupported",
+        "account",
+        "invalid",
+        "unknown",
+        "catalog",
+        "provider",
+        "session",
+        "agent",
+        "auth",
+        "access",
+      ].filter((k) => message.includes(k));
+      throw Error(
+        "Fixture Gateway refused " + method + " (" + categories.join(", ") +
+          ")",
+      );
+    }
     return f.payload;
   }
   try {
@@ -123,13 +153,22 @@ export async function personalClient(
     });
     assert.equal(hello.type, "hello-ok");
     const { key } = await rpc("sessions.create", {
-      agentId: "main",
+      agentId: options.agentId ?? "main",
+      visibility: options.visibility,
       displayName: options.displayName,
     });
     assert(key);
     return {
       sessionKey: key,
       close: () => ws.close(),
+      async finalAnswer() {
+        const history = await rpc("chat.history", {
+          sessionKey: key,
+          limit: 12,
+        });
+        const reply = history.messages?.findLast((m) => m.role === "assistant");
+        return { text: textOf(reply?.content), model: reply?.model };
+      },
       async send(message: string) {
         const idempotencyKey = crypto.randomUUID();
         const complete = wait((f) =>
@@ -141,7 +180,30 @@ export async function personalClient(
           complete,
         ]);
         assert.equal(accepted.runId, idempotencyKey);
-        assert.equal(event.payload?.state, "final");
+        if (event.payload?.state !== "final") {
+          const detail = (event.payload?.errorMessage ?? "").toLowerCase();
+          const reason = [
+            "unknown model",
+            "not configured",
+            "not found",
+            "not allowed",
+            "unauthorized",
+            "authentication",
+            "api key",
+            "codex",
+            "sandbox",
+            "provider",
+            "app-server",
+            "runtime",
+            "timeout",
+            "plugin",
+            "failed before reply",
+          ].filter((term) => detail.includes(term));
+          throw Error(
+            "Gateway chat ended with " + event.payload?.state +
+              (reason.length ? " (" + reason.join(", ") + ")" : ""),
+          );
+        }
         const settled = await rpc("agent.wait", {
           runId: idempotencyKey,
           timeoutMs: 30_000,

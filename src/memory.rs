@@ -1608,15 +1608,19 @@ fn reference_clauses(query: &str, terms: &[String], anchors: &[String]) -> Vec<B
     clauses
 }
 
-fn is_cjk(c: char) -> bool {
+pub(crate) fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f)
+}
+
+fn identifier_boundary(c: char) -> bool {
+    !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_')
 }
 
 // Preserve codes such as "RM-728" across script boundaries ("型号RM-728的").
 // Test these against the original text before stemming or typo matching.
 pub(crate) fn identifier_tokens(value: &str) -> impl Iterator<Item = &str> {
     value
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+        .split(identifier_boundary)
         .map(|code| code.trim_matches(['-', '_']))
         .filter(|code| {
             code.len() <= 64
@@ -1625,12 +1629,29 @@ pub(crate) fn identifier_tokens(value: &str) -> impl Iterator<Item = &str> {
         })
 }
 
+// An unspaced question like 金丰的付款条件是什么 can name a supplier
+// whose terms are stored in another language. Keep the full literal too.
+pub(crate) fn question_subject(query: &str) -> Option<&str> {
+    let question = query.trim_end_matches(['?', '？']);
+    let stem = ["是什么", "是多少", "是多久"]
+        .iter()
+        .find_map(|suffix| question.strip_suffix(suffix))?;
+    let (subject, property) = stem.rsplit_once('的')?;
+    (stem.chars().all(is_cjk)
+        && subject.chars().count() >= 2
+        && property.chars().count() >= 2
+        && !matches!(subject, "我们" | "你们" | "他们" | "她们" | "它们" | "自己"))
+    .then_some(subject)
+}
+
 // FTS5's unicode61 keeps a whole unspaced Han sentence as one token. Only
 // match a complete phrase or identifier. None leaves ordinary words, including
 // any surrounding words in a mixed query, to the usual relevance checks.
 fn chat_literal_match(query: &str, content: &str) -> Option<bool> {
     let phrase = query.trim();
-    if phrase.chars().all(is_cjk) && phrase.chars().nth(1).is_some() && content.contains(phrase) {
+    if (phrase.chars().all(is_cjk) && phrase.chars().nth(1).is_some() && content.contains(phrase))
+        || question_subject(phrase).is_some_and(|subject| content.contains(subject))
+    {
         return Some(true);
     }
     if phrase.bytes().any(|b| b.is_ascii_digit()) {
@@ -1667,13 +1688,27 @@ pub(crate) fn relationship_terms(value: &str) -> Vec<String> {
     reference_terms_from_words(value, words)
 }
 
-fn reference_terms_from_words<'a>(
-    value: &str,
-    words: impl Iterator<Item = &'a str>,
+// A prefix like ALPHA in ALPHA-123 is part of the identifier, not a
+// second independent term. Preserve Han runs on both sides of a code.
+pub(crate) fn filtered_relationship_terms(
+    text: &str,
+    exclude: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    // Generic question/request words are neither subjects nor evidence. CJK
-    // bigrams permit overlap inside an unsegmented Chinese question; no fuzzy
-    // edit matching is used for these two-character terms.
+    let mut stripped = String::with_capacity(text.len());
+    for part in text.split_inclusive(identifier_boundary) {
+        if !identifier_tokens(part).any(&exclude) {
+            stripped.push_str(part);
+        } else {
+            stripped.push(' ');
+            if let Some(c) = part.chars().next_back().filter(|c| identifier_boundary(*c)) {
+                stripped.push(c);
+            }
+        }
+    }
+    relationship_terms(&stripped)
+}
+
+pub(crate) fn is_question_word(term: &str) -> bool {
     const QUESTION_WORDS: &[&str] = &[
         "describe",
         "explain",
@@ -1685,13 +1720,22 @@ fn reference_terms_from_words<'a>(
         "summarize",
         "compare",
     ];
+    CONTEXT_STOP_WORDS.contains(&term) || QUESTION_WORDS.contains(&term)
+}
+
+fn reference_terms_from_words<'a>(
+    value: &str,
+    words: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    // Generic question/request words are neither subjects nor evidence. CJK
+    // bigrams permit overlap inside an unsegmented Chinese question; no fuzzy
+    // edit matching is used for these two-character terms.
     let mut terms = words
         .filter(|term| !term.is_empty())
         .map(str::to_lowercase)
         // Filter before stemming: "does" otherwise becomes "doe" and can
         // accidentally act as a named-entity anchor in a natural question.
-        .filter(|term| !CONTEXT_STOP_WORDS.contains(&term.as_str()))
-        .filter(|term| !QUESTION_WORDS.contains(&term.as_str()))
+        .filter(|term| !is_question_word(term))
         .map(|term| normalize_term(&term))
         .filter(|term| term.chars().count() >= 3)
         .collect::<Vec<_>>();

@@ -10,7 +10,9 @@
       "moon_read",
       "moon_links",
       "moon_browse",
-      "moon_write"
+      "moon_write",
+      "moon_private_search",
+      "moon_private_read"
     ]
   },
   "toolMetadata": {
@@ -26,6 +28,8 @@
     "moon_read": {
       "profiles": ["coding", "messaging"]
     },
+    "moon_private_search": { "optional": true },
+    "moon_private_read": { "optional": true },
     "moon_write": {
       "optional": true,
       "sideEffecting": true

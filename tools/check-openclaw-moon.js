@@ -46,6 +46,13 @@ export function scheduledState(batches, limit, hasEligible) {
   return "daily_limit_reached";
 }
 
+export function modelRuntimeHealthy(gateway) {
+  // OpenClaw can omit the startup status entirely on a ready gateway.
+  return gateway.modelRuntime === undefined
+    ? gateway.ok === true && gateway.coreReady === true
+    : gateway.modelRuntime?.degraded === false;
+}
+
 export function stageDiagnostics(settings) {
   return {
     model: settings.primaryModel,
@@ -206,10 +213,7 @@ async function inspect() {
   };
   const services = {
     gateway: check(gateway.ok && gateway.coreReady, "gateway"),
-    model_runtime: check(
-      gateway.modelRuntime?.degraded === false,
-      "model_runtime",
-    ),
+    model_runtime: check(modelRuntimeHealthy(gateway), "model_runtime"),
     moon_plugin: check(
       gateway.plugins?.loaded?.includes("moon") && slot === "moon" &&
         entry.enabled !== false,

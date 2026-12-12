@@ -6,8 +6,8 @@ pub use l1::DistillBatchProposal;
 
 use crate::chunking::sha256_hex;
 use crate::memory::{
-    distill_in_transaction, fuzzy_context_score, identifier_tokens, insert_citation, load_evidence,
-    reference_terms, relationship_terms, sync_memory_indexes,
+    distill_in_transaction, filtered_relationship_terms, fuzzy_context_score, identifier_tokens,
+    insert_citation, load_evidence, reference_terms, relationship_terms, sync_memory_indexes,
 };
 use crate::model::{DeliveredReply, DistillInput};
 use crate::redaction::redact_text;
@@ -1010,22 +1010,8 @@ fn related_score(
     fuzzy_context_score(&text, query).or_else(|| fuzzy_context_score(query, &memory.content))
 }
 
-// A prefix like ALPHA in ALPHA-123 is part of the identifier, not a
-// second independent term. Preserve Han runs on both sides of a code.
 fn comparison_terms(text: &str) -> Vec<String> {
-    let mut stripped = String::with_capacity(text.len());
-    let boundary = |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_');
-    for part in text.split_inclusive(boundary) {
-        if identifier_tokens(part).next().is_none() {
-            stripped.push_str(part);
-        } else {
-            stripped.push(' ');
-            if let Some(c) = part.chars().next_back().filter(|c| boundary(*c)) {
-                stripped.push(c);
-            }
-        }
-    }
-    relationship_terms(&stripped)
+    filtered_relationship_terms(text, |_| true)
 }
 
 fn comparable_recent_fact(memory: &LearningMemory, at: i64, subjects: Option<&[String]>) -> bool {

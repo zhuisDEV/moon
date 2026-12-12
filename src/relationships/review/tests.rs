@@ -53,6 +53,38 @@ fn query_hints_use_scoped_postings_and_forget_withdrawn_records() {
 }
 
 #[test]
+fn idle_discovery_refreshes_old_code_postings_without_reopening_review() {
+    let (_home, mut s) = fixture(&["型号AB1-72S的说明。", "AB1-72S needs a gasket."]);
+    let p = l1(&mut s);
+    let proposal = claim(&p, "related", "explicit", "evidence_supports");
+    assert_eq!(
+        propose(&mut s, id(&p), token(&p), proposal).unwrap()["status"],
+        "linked"
+    );
+    let scope = s.public_memory_scope().unwrap();
+    let hints = |s: &Store, query| hints_for_query(&s.connection, &scope, query).unwrap();
+    // Simulate the previous index format with unchanged evidence, no dirty
+    // records and no whole-code posting. Only the ordinary idle pass can help.
+    s.connection
+        .execute_batch(
+            "DELETE FROM relationship_terms;
+         DELETE FROM relationship_pending;
+         UPDATE relationship_discovery_windows SET indexed_revision=substr(indexed_revision,-64);
+         UPDATE relationship_discovery SET last_id=0,completed_at_ms=0;",
+        )
+        .unwrap();
+    assert!(hints(&s, "ab1-72s").is_empty());
+    assert_eq!(l1(&mut s), idle());
+    assert_eq!(hints(&s, "ab1-72s").len(), 2);
+    for other in ["AB1", "AB1-72", "AB1_72S", "AB1-73S"] {
+        assert!(hints(&s, other).is_empty(), "{other}");
+    }
+    let reference = p["left"]["reference"].as_str().unwrap();
+    assert_eq!(s.vault_public_relations(reference).unwrap().len(), 1);
+    assert_eq!(count(&s, "relationship_jobs"), 1);
+}
+
+#[test]
 fn stale_citation_is_repaired_only_by_an_independent_review() {
     let (_home, mut s) = fixture(&["The north gate opens at nine.", "北门九点开放。"]);
     let p = l1(&mut s);

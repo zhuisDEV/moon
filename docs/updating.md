@@ -4,32 +4,37 @@ First installation? Start with [Getting started](getting-started.md). This guide
 is for an existing Moon runtime. For the data changes, see
 [Migration](migration.md).
 
-## Development vault updater
+## Choose the upgrade path
 
-The schema-28 development updater supports a profile using OpenClaw’s built-in
-context engine with its existing memory provider. It checks the Gateway’s
-applied selections before switching releases and verifies the adapter and its
-registered tools after restart. Vault mode requires zero Moon conversation
-hooks. An explicitly selected Moon engine retains its `memory=none` requirement.
+Moon 2.10.0 requires **OpenClaw 2026.12.7 or later**. Start with steps 1 and 2
+of the [upgrade checklist](#upgrade-checklist) for either path.
 
-The signed 2.9.5 updater enforces its original engine selections. Keep the
-built-in engine selected on a vault profile. The checklist below applies to the
-released installation. For isolated development verification, see the
-[vault upgrade and restore rehearsal](vault-qualification.md#upgrade-and-restore).
+- **Moon context engine with `memory=none`.** Use the standard signed update in
+  step 3.
+- **Built-in context engine with a signed 2.9.5 installation.** Use the one-time
+  bridge below in place of step 3. The old updater requires the Moon context
+  engine. Keep the built-in engine and current memory provider selected. A
+  source-only 2.9.5 vault without signed installation metadata needs its own
+  migration procedure. Stop before applying either path to such a vault.
+
+After upgrading, finish steps 4 and 5. Moon 2.10.0 checks the active Gateway
+selections before switching releases and verifies the adapter, registered tools
+and unchanged selections after restart. Vault mode requires zero Moon
+conversation hooks. See the
+[isolated upgrade and restore rehearsal](vault-qualification.md#upgrade-and-restore).
 
 ### First vault release from an installed 2.9.5 profile
 
 For a 2.9.5 installation that already uses the built-in engine, the release
-operator can use `moon-release vault-bridge` from a clean checkout of the signed
-candidate tag. The command needs a Rust toolchain. Use the profile environment
-and OpenClaw executable that manage the running Gateway. Keep the old release
-directory and its `bundle-manifest.json` intact. A source-only installation
-without that signed layout requires its own migration procedure.
+operator can use `moon-release vault-bridge` from a clean checkout of the
+`v2.10.0` release tag. The command needs a Rust toolchain. Use the profile
+environment and OpenClaw executable that manage the running Gateway. Keep the
+old release directory and its `bundle-manifest.json` intact. A source-only
+installation without that signed layout requires its own migration procedure.
 
-After a signed vault release is published, download the two release manifests,
-both signatures and the candidate archive for the installed platform. This
-example uses macOS Apple Silicon. Use new private directories and the tag
-matching the reviewed checkout.
+Download the two release manifests, both signatures and the candidate archive
+for the installed platform. This example uses macOS Apple Silicon. Use new
+private directories and the tag matching the reviewed checkout.
 
 ```sh
 vault_tag=v2.10.0
@@ -65,12 +70,13 @@ journal, candidate-write protection and rollback bundle.
 
 ## Upgrade checklist
 
-Moon **2.9.5** accepts **schemas 6–21** and migrates to **schema 21**. To roll
-back to 2.9.0, restore its matching schema-20 backup. On the first audience
-migration, old global memories enter operator review and the public collection
-starts empty. The operator may explicitly assign the frozen legacy collection to
-one verified owner when its ownership is known. The assignment preserves
-archived records and leaves historical authorship unverified. See the
+Moon **2.10.0** accepts **schemas 6–28** and migrates to **schema 28**. To roll
+back to 2.9.5, restore its matching schema-21 backup and release files. On the
+first audience migration, old global memories enter operator review and the
+public collection starts empty. The operator may explicitly assign the frozen
+legacy collection to one verified owner when its ownership is known. The
+assignment preserves archived records and leaves historical authorship
+unverified. See the
 [legacy memory procedure](memory-privacy.md#reviewing-the-old-global-collection).
 
 Moon filters what it supplies to a chat. OpenClaw session history, shell and
@@ -89,14 +95,14 @@ shared agents as part of the cutover. Existing model settings are preserved.
    Use the canonical path reported by Moon. If health reports a newer schema
    than the invoked binary supports, stop and resolve the executable mismatch.
 2. Take a consistent backup using the **currently installed pre-upgrade
-   binary**. Retain the old executable, Moon configuration and private OpenClaw
-   configuration. The native updater also makes its own quiesced rollback
-   bundle. For a separate precautionary copy, replace these destinations with
-   new private paths:
+   binary**. Retain the old executable, adapter, skill, Moon configuration and
+   private OpenClaw configuration. The native updater also makes its own
+   quiesced rollback bundle. For a separate precautionary copy, replace these
+   destinations with new private paths:
 
    ```bash
-   ~/.moon/bin/moon backup --destination /private/backup/moon-before-2.9.5.sqlite
-   ~/.moon/bin/moon export --destination /private/backup/MEMORY-before-2.9.5.md
+   ~/.moon/bin/moon backup --destination /private/backup/moon-before-2.10.0.sqlite
+   ~/.moon/bin/moon export --destination /private/backup/MEMORY-before-2.10.0.md
    ```
 
    Create the destination directory with mode `0700`. Copy `~/.moon/moon.toml`
@@ -104,12 +110,15 @@ shared agents as part of the cutover. Existing model settings are preserved.
    `0600`. Do not run a newly built binary's `backup` against an older live
    database: write commands open and migrate storage first. An export is not a
    full backup.
-3. Review the signed plan, then apply when ready for a Gateway restart:
+3. For a signed 2.9.5 vault using the built-in engine, run the
+   [one-time bridge](#first-vault-release-from-an-installed-295-profile) and
+   continue to step 4. For the Moon context engine, review the signed plan and
+   apply when ready for a Gateway restart.
 
    ```bash
-   ~/.moon/bin/moon update --version=2.9.5 --check
-   ~/.moon/bin/moon update --version=2.9.5 --dry-run
-   ~/.moon/bin/moon update --version=2.9.5
+   ~/.moon/bin/moon update --version=2.10.0 --check
+   ~/.moon/bin/moon update --version=2.10.0 --dry-run
+   ~/.moon/bin/moon update --version=2.10.0
    ```
 
    Read the plan and confirmation. If active leases are reported, allow work to
@@ -126,16 +135,17 @@ shared agents as part of the cutover. Existing model settings are preserved.
    openclaw plugins doctor
    ```
 
-   Expect version `2.9.5`, schema `21`, integrity `ok`, zero logical violations
-   and the loaded adapter from the selected release. Verify a fresh conversation
-   and current injection evidence separately from storage health. See
+   Expect version `2.10.0`, schema `28`, integrity `ok`, zero logical violations
+   and the loaded adapter from the selected release. Check the active engine and
+   memory provider. Verify a fresh public exact read on the built-in engine or a
+   new conversation with current injection evidence on the Moon engine. See
    [verification](getting-started.md#verify-the-installation).
 5. **Refresh your skill and its guides** as described below. Retain backup,
    journal and old release until recovery is no longer needed.
 
 ### Six-file compatibility bridge
 
-Moon 2.9.5 retains the six signed payloads introduced by the 2.7.0 bridge. The
+Moon 2.10.0 retains the six signed payloads introduced by the 2.7.0 bridge. The
 published 2.6.6 updater accepts this archive shape. The binary, adapter files
 and `SKILL.md` are in the signed archive. Install the supporting Markdown guides
 from the matching release tag. For local development builds, check both the
@@ -143,17 +153,17 @@ commit reported by `moon --json --version` and the database schema.
 
 ## Refresh the agent skill
 
-**`SKILL.md` changed in 2.9.5. Update it wherever you previously copied it.**
+**`SKILL.md` changed in 2.10.0. Update it wherever you previously copied it.**
 The native updater refreshes its managed OpenClaw skill; it does not find or
 update separate Codex/other-agent copies. Verify the installed
-`moon-version: 2.9.5` marker. The updated skill has pinned online links so it
+`moon-version: 2.10.0` marker. The updated skill has pinned online links so it
 works without local guides.
 
 To install the complete guide set, use a reviewed checkout of the **same tag**:
 
 ```bash
-git clone --branch v2.9.5 --depth 1 https://github.com/zhuisDEV/moon.git moon-2.9.5-guides
-cd moon-2.9.5-guides
+git clone --branch v2.10.0 --depth 1 https://github.com/zhuisDEV/moon.git moon-2.10.0-guides
+cd moon-2.10.0-guides
 ```
 
 For an existing skill, first preserve its entire directory in a new private
@@ -365,9 +375,13 @@ OpenClaw configuration or infer provider credentials.
 
 ## Apply
 
+For the standard updater, choose one command below. Bridge operations use the
+[bridge command](#first-vault-release-from-an-installed-295-profile) for
+application and recovery.
+
 ```bash
 moon update
-moon update --version=2.9.5
+moon update --version=2.10.0
 moon --json update --yes
 ```
 
@@ -411,7 +425,8 @@ The transaction performs these durable phases:
    interactive standard input.
 7. Verify installed identities and hashes, database/queue health, OpenClaw
    config and plugin doctor results, loaded adapter version and slots, bounded
-   gateway readiness, and one local hybrid retrieval canary.
+   gateway readiness, and a public exact-read canary for the built-in engine or
+   a local hybrid retrieval canary for the Moon engine.
 8. Commit the journal and retain the previous release and rollback bundle.
 
 Successful JSON includes the trusted `verified_key_ids` that authenticated the
@@ -496,7 +511,7 @@ add the newer updater's rollback behaviour to an old executable.
 ```text
 ~/.moon/
   bin/moon -> ../current/bin/moon
-  current -> releases/2.9.5
+  current -> releases/2.10.0
   openclaw-plugin -> current/openclaw-plugin
   releases/<version>/
   state/moon.sqlite

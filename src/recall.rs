@@ -481,11 +481,12 @@ fn previous_claim(
 /// operator-authored citation under a plausible scope is insufficient. The
 /// immutable transport admission must independently agree with that scope's
 /// verified sender and exact owner set, and the bytes must still be original.
-fn admitted_citations(tx: &Transaction<'_>, claim: &RecallClaim) -> Result<Vec<RecallCitation>> {
-    let Some(sender) = &claim.verified_sender else {
-        return Ok(Vec::new());
-    };
-    let verified: bool = tx.query_row(
+pub(crate) fn citation_sources_verified(
+    tx: &Transaction<'_>,
+    document_id: i64,
+    sender: &str,
+) -> Result<bool> {
+    Ok(tx.query_row(
         "SELECT EXISTS(
           SELECT 1 FROM documents d JOIN speaker_memory_scopes s ON s.scope=d.scope
           JOIN privacy_audiences a ON a.scope=s.audience_scope AND a.kind='private'
@@ -507,9 +508,15 @@ fn admitted_citations(tx: &Transaction<'_>, claim: &RecallClaim) -> Result<Vec<R
                   AND NOT EXISTS(SELECT 1 FROM privacy_legacy_documents l WHERE l.document_id=ed.id)
                   AND substr(CAST(ed.body AS BLOB),c.start_byte+1,c.end_byte-c.start_byte)=CAST(c.quote AS BLOB)
               ))
-        )", params![claim.document_id, sender], |row| row.get(0),
-    )?;
-    if !verified {
+        )", params![document_id, sender], |row| row.get(0),
+    )?)
+}
+
+fn admitted_citations(tx: &Transaction<'_>, claim: &RecallClaim) -> Result<Vec<RecallCitation>> {
+    let Some(sender) = &claim.verified_sender else {
+        return Ok(Vec::new());
+    };
+    if !citation_sources_verified(tx, claim.document_id, sender)? {
         return Ok(Vec::new());
     }
     let mut stmt = tx.prepare_cached(

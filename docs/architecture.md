@@ -1,9 +1,9 @@
 # Moon architecture
 
 The [master plan](master-plan.md) defines Moon's role. The first section below
-describes the development vault and its offline audit export. The
-[2.9.5 reference](#moon-295-reference) describes the signed release. Delivery
-gates are in the [implementation plan](implementation-plan.md).
+describes the Moon 2.10.0 vault and its offline audit export. The
+[2.9.5 reference](#moon-295-reference) describes the previous signed release.
+Delivery gates are in the [implementation plan](implementation-plan.md).
 
 ## Memory library architecture
 
@@ -28,8 +28,8 @@ flowchart LR
 
 ### Foreground access
 
-OpenClaw and its selected harness own the conversation lifecycle. The
-development adapter registers ordinary agent tools independently of the
+OpenClaw and its selected harness own the conversation lifecycle. The Moon
+2.10.0 adapter registers ordinary agent tools independently of the
 context-engine and memory slots. In the recommended vault setup, OpenClaw's
 built-in `legacy` engine preserves its original transcript pipeline and remains
 the documented default. It passes messages to the host's normal context
@@ -51,6 +51,11 @@ read checks the public audience, current publication status and revision in one
 SQLite snapshot. The returned fields are the public wording, kind and citation.
 Enabling the plugin under the built-in engine registers the public tools. The
 optional writer resolves an explicit user action from the current personal chat.
+The optional private tools resolve the reader from a personally authenticated
+Control UI draft on a dedicated single-user Gateway. They open current,
+evidence-backed memory heads under that reader’s authority.
+[Private tool contract](vault-writes.md#recall-in-a-personal-draft)
+
 An explicitly enabled learning service can drain already-admitted L1 work under
 the built-in engine. [Public vault contract](public-vault.md)
 
@@ -87,7 +92,7 @@ only. The local administrative CLI stays outside the chat tool surface.
 
 ### Durable intake and model work
 
-The 2.9.5 engine gets the accepted turn and a retry identity in `commitTurn`.
+The Moon engine gets the accepted turn and a retry identity in `commitTurn`.
 That callback belongs to the selected engine. An observation such as `agent_end`
 can be missed, and a completed model response alone cannot prove that an
 assistant message was delivered. Library-mode capture therefore needs a
@@ -290,7 +295,7 @@ accounted for within the export. Earlier revisions keep their eligible history.
 
 ## Moon 2.9.5 reference
 
-Moon 2.9.5 uses schema 21. The following contracts describe the released Rust
+Moon 2.9.5 uses schema 21. The following contracts describe the previous Rust
 store and OpenClaw context-engine adapter. For operation, see
 [Getting started](getting-started.md), [Updating](updating.md) and
 [Performance](performance.md).

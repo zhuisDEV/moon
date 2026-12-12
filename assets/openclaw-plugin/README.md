@@ -1,19 +1,28 @@
 # Moon OpenClaw adapter
 
-The 2.10.0 candidate pairs with the schema-28 Moon binary and targets OpenClaw
+The 2.10.0 adapter pairs with the schema-28 Moon binary and requires OpenClaw
 2026.12.7 or later. Select the built-in engine for the on-demand vault.
 
-The development adapter offers `moon_search`, `moon_read`, `moon_links` and
-`moon_browse` as ordinary OpenClaw tools. They use the matching development
-binary for read-only access to explicit public facts and skills. Configure
-`moonPath` and `moonHome` on the plugin. The optional `moon_write` tool accepts
-an explicit save or correction in a personally authenticated chat. Under the
-built-in engine, setting `learningEnabled: true` explicitly also starts a worker
-to drain admitted L1 jobs, judge links and run enabled nightly or weekly review.
-While discovery is running, Moon periodically rechecks the citations of existing
-links. A verified L1 turn may compare recent facts in the same speaker scope
-when the wording changes. [Model evaluation](../../docs/vault-judgement.md). A
-weekly review has its own opt-in schedule and model-call budget.
+The adapter offers `moon_search`, `moon_read`, `moon_links` and `moon_browse` as
+ordinary OpenClaw tools. They use the matching Moon binary for read-only access
+to explicit public facts and skills. Configure `moonPath` and `moonHome` on the
+plugin. The optional `moon_write` tool accepts an explicit save or correction in
+a personally authenticated chat. Allow the optional `moon_private_search` and
+`moon_private_read` tools for private recall on an isolated personal Control UI
+Gateway. Use an owner-created draft chat with no public link or outward
+delivery. The Gateway must bind its single trusted-proxy email to the only
+active personal profile. Each exact read returns the current record and its
+original evidence citation. The owner can subsequently choose to share
+conversation history containing delivered text.
+[Private recall](../../docs/vault-writes.md)
+
+Under the built-in engine, setting `learningEnabled: true` explicitly also
+starts a worker to drain admitted L1 jobs, judge links and run enabled nightly
+or weekly review. While discovery is running, Moon periodically rechecks the
+citations of existing links. A verified L1 turn may compare recent facts in the
+same speaker scope when the wording changes.
+[Model evaluation](../../docs/vault-judgement.md). A weekly review has its own
+opt-in schedule and model-call budget.
 [Weekly workflow](../../docs/vault-weekly.md) ·
 [Relationship workflow](../../docs/vault-links.md). Ordinary replies perform no
 automatic Moon recall. [Public vault](../../docs/public-vault.md) ·
@@ -43,28 +52,33 @@ jobs for independent nightly review. The automatic preset also holds all L1 link
 proposals for that nightly check with `learning.l1.require_link_review`.
 [Automatic setup](../../docs/learning.md#automatic-learning-and-graph-maintenance)
 
-The released 2.9.5 engine requires the matching schema-21 binary and 2.9.5
-skill. See [audience rules and legacy review](../../docs/memory-privacy.md). For
-a first installation, use [getting started](../../docs/getting-started.md). For
-an existing installation, use [updating](../../docs/updating.md); do not copy
-this file over a running plugin or link a mutable development checkout into
+Use the matching 2.10.0 binary, adapter and skill. See
+[audience rules and legacy review](../../docs/memory-privacy.md). For a first
+installation, use [getting started](../../docs/getting-started.md). For an
+existing installation, use [updating](../../docs/updating.md); do not copy this
+file over a running plugin or link a mutable development checkout into
 production.
 
 ## Installation and upgrade checks
 
 The signed updater treats the binary, adapter, skill and database as one
-compatibility set. Moon 2.9.5 retains the six-file bundle for older updaters.
+compatibility set. Moon 2.10.0 retains the six-file bundle for older updaters.
 Its companion documentation must be installed from the same reviewed release tag
 when an agent needs local references. Refresh separately installed skill copies
 as well. The upgrade guide explains which skill files are updated automatically
 and how to preserve local edits.
 
-After installation, check the following before relying on automatic memory:
+For the on-demand vault, confirm the original engine and memory provider are
+still active. Check the loaded tool list and open an exact public revision.
+[Verification](../../docs/getting-started.md#verify-the-installation)
+
+For automatic recall with the Moon context engine, check the following.
 
 1. The configured `moonPath` resolves to the intended binary and `moonHome`
    identifies the intended runtime. Inspect `moon --json --version` and health.
-2. Moon owns the context-engine slot and the plugin has the required recall hook
-   permissions. A loaded plugin alone does not prove native recall.
+2. Moon owns the context-engine slot, `automaticRecall` is enabled and the
+   plugin has the required recall hook permissions. A loaded plugin alone does
+   not prove native recall.
 3. A new real chat turn receives the expected recalled context. Use the
    [isolated canary](../../docs/openclaw-canary.md) before live changes.
 4. L1 and, if enabled, L2 can use their configured routes. A healthy database
@@ -217,8 +231,8 @@ plugin, the app's Codex binary, and `homeScope: "user"` with the existing user
 and prints no arbitrary provider failure bodies. Turn transcripts and proposals
 sent to the Moon binary use stdin and are not exposed in process arguments.
 
-OpenClaw 2026.9.2 model calls use the neutral `runEmbeddedAgent` runtime API.
-Every learning or summarization attempt gets a fresh
+Moon model calls use the neutral `runEmbeddedAgent` runtime API. Every learning
+or summarization attempt gets a fresh
 `agent:<owner>:internal-session-effects:incognito-<id>` session key with
 `sessionPersistence="detached"`, including fallback attempts. This preserves
 agent ownership, selects an ephemeral native Codex thread, and keeps OpenClaw's

@@ -136,6 +136,22 @@ enum VaultCommand {
         #[arg(long)]
         reference: String,
     },
+    /// Search evidence-backed private memories for one host-verified personal reader.
+    PrivateSearch {
+        #[arg(long)]
+        reader: String,
+        #[command(flatten)]
+        master: MasterSnapshot,
+    },
+    /// Open a current private memory for the host-verified personal reader.
+    PrivateRead {
+        #[arg(long)]
+        reader: String,
+        #[command(flatten)]
+        master: MasterSnapshot,
+        #[arg(long)]
+        reference: String,
+    },
     /// Find public categories by name, alias or opaque category reference on stdin.
     Browse {
         #[arg(long)]
@@ -690,6 +706,24 @@ struct MasterSnapshot {
 }
 
 impl MasterSnapshot {
+    fn check_private_reader(&self, home: &std::path::Path, reader: &str) -> Result<()> {
+        if self.master_profile_id.is_some() {
+            anyhow::ensure!(
+                self.configured(home)?.memory_principal == reader,
+                "private reader differs from Master binding"
+            );
+        } else {
+            anyhow::ensure!(
+                reader.starts_with("openclaw:")
+                    && moon::config::load(home)?
+                        .master
+                        .is_none_or(|m| m.memory_principal != reader),
+                "private reader requires a verified personal profile binding"
+            );
+        }
+        Ok(())
+    }
+
     fn configured(&self, home: &std::path::Path) -> Result<moon::config::MasterConfig> {
         let master = moon::config::load(home)?
             .master
@@ -1480,6 +1514,8 @@ fn run(cli: Cli) -> Result<()> {
             Command::Vault(VaultArgs {
                 command: VaultCommand::AuditExport { .. }
                     | VaultCommand::Search
+                    | VaultCommand::PrivateSearch { .. }
+                    | VaultCommand::PrivateRead { .. }
                     | VaultCommand::Browse { .. }
                     | VaultCommand::CategoryHistory { .. }
                     | VaultCommand::Read { .. }
@@ -1515,6 +1551,21 @@ fn run(cli: Cli) -> Result<()> {
             VaultCommand::Search => {
                 let records = store.vault_search(&read_bounded_stdin("vault query")?)?;
                 emit(&serde_json::json!({ "records": records }), cli.json)
+            }
+            VaultCommand::PrivateSearch { reader, master } => {
+                master.check_private_reader(&home, &reader)?;
+                let records =
+                    store.private_vault_search(&reader, &read_bounded_stdin("vault query")?)?;
+                emit(&serde_json::json!({"records": records}), cli.json)
+            }
+            VaultCommand::PrivateRead {
+                reader,
+                reference,
+                master,
+            } => {
+                master.check_private_reader(&home, &reader)?;
+                let record = store.private_vault_read(&reader, &reference)?;
+                emit(&serde_json::json!({"record": record}), cli.json)
             }
             VaultCommand::Browse { after } => {
                 let page = store.vault_browse_categories_page(

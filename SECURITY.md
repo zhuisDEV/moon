@@ -11,6 +11,12 @@ Moon stores local memory that may contain sensitive information.
   which retains ownership of every provider credential store.
 - Moon never parses or copies provider access tokens, and provider failures are
   reduced to bounded diagnostics without arbitrary remote response bodies.
+- Public vault tools expose explicit publications. Allow private search and
+  exact reads only on a dedicated personal Gateway with a verified owner and an
+  unshared Control UI draft. A delivered quotation can be disclosed later if the
+  owner shares that history. Review
+  [private lookup requirements](docs/vault-writes.md#recall-in-a-personal-draft)
+  and separate shell, filesystem and session permissions.
 - Native recall uses OpenClaw's prompt-build hook only when Moon owns the
   context-engine slot and has an explicit conversation-access grant, with prompt
   injection allowed. The turn's main model plans the read from the current
@@ -45,17 +51,17 @@ Moon stores local memory that may contain sensitive information.
   recall. Administrative commands and direct SQLite access require a trusted
   local operator. See [public and private memory](docs/memory-privacy.md) for
   host isolation, legacy quarantine and delivery limitations.
-- Schema migrations run transactionally. Use the installed pre-upgrade binary
-  for backups and retain its matching database. Recovery refuses to overwrite
+- Schema migrations run transactionally. Moon 2.10.0 uses schema 28. Use the
+  installed pre-upgrade binary for backups and retain its matching database,
+  adapter, skill and private configuration. Recovery refuses to overwrite
   learning completed after candidate restart.
 
 ## Reporting a vulnerability
 
-Moon 2.8.0 uses patched bundled SQLite 3.54.1 and refreshed TLS/QUIC
-dependencies. CI audits the full lockfile against RustSec. Informational
-maintenance warnings for `chrono`, `chrono-tz`, `number_prefix` and `paste`
-remain; they are tracked separately from vulnerability findings and are not
-suppressed.
+Moon 2.10.0 bundles SQLite 3.54.1. CI audits the full lockfile against RustSec.
+Informational maintenance warnings for `chrono`, `chrono-tz`, `number_prefix`
+and `paste` remain; they are tracked separately from vulnerability findings and
+are not suppressed.
 
 Use
 [GitHub private vulnerability reporting](https://github.com/zhuisDEV/moon/security/advisories/new)

@@ -1,6 +1,6 @@
 // Three blind synthetic questions on a stock Gateway. The default runs only
 // direct tool checks. A model turn requires the explicit --allow-account-credits option.
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { postVaultGateway, startVaultGateway } from "./vault-probe-gateway.ts";
 import {
@@ -8,30 +8,13 @@ import {
   PUBLIC_QUERY,
   seedVaultCorpus,
 } from "./vault-probe-corpus.ts";
-import { accountMode, RpcClient } from "./probe-codex-route.ts";
+import {
+  nativeAccount,
+  pilotCodexEntry,
+  stagePilotCodex,
+} from "./vault-pilot-codex.ts";
 
 const MODEL = "gpt-6.2-sol";
-// OpenClaw supplies the vault tools. Limit the synthetic app-server child's
-// native memory and tool surface without editing the user's account settings.
-const serverArgs = [
-  "app-server",
-  "--listen",
-  "stdio://",
-  "-c",
-  "features.memories=false",
-  "-c",
-  "features.plugins=false",
-  "-c",
-  "features.shell_tool=false",
-  "-c",
-  "features.multi_agent=false",
-  "-c",
-  "features.multi_agent_v2=false",
-  "-c",
-  "project_doc_max_bytes=0",
-  "-c",
-  'web_search="disabled"',
-];
 const plugin = fileURLToPath(
   new URL("../assets/openclaw-plugin", import.meta.url),
 );
@@ -76,36 +59,6 @@ export function score(
   };
 }
 
-async function nativeAccount(binary: string, home: string, root: string) {
-  const client = new RpcClient(new Deno.Command(binary, {
-    args: serverArgs,
-    cwd: root,
-    clearEnv: true,
-    env: {
-      HOME: root,
-      CODEX_HOME: home,
-      PATH: [dirname(binary), "/usr/bin", "/bin"].join(":"),
-    },
-    stdin: "piped",
-    stdout: "piped",
-    stderr: "piped",
-  }).spawn());
-  try {
-    await client.request("initialize", {
-      clientInfo: { name: "moon_field_pilot", version: "1" },
-      capabilities: { experimentalApi: true },
-    });
-    await client.notify("initialized");
-    if (
-      accountMode(
-        await client.request("account/read", { refreshToken: false }),
-      ) !== "chatgpt"
-    ) throw Error("The selected native account is not signed in with ChatGPT.");
-  } finally {
-    await client.close();
-  }
-}
-
 async function pilot(args: string[]) {
   const run = args[0] === "--allow-account-credits";
   // The current native route offers no per-turn included-usage-only setting.
@@ -124,6 +77,7 @@ async function pilot(args: string[]) {
   const root = await Deno.makeTempDir({ prefix: "moon-field-pilot-" });
   try {
     if (home) await nativeAccount(codex, home, root);
+    await stagePilotCodex(root, codexPlugin);
     const token = () => crypto.randomUUID().slice(0, 8).toUpperCase();
     const old = "Beacon-" + token(), current = "Beacon-" + token();
     const corpus = await seedVaultCorpus(
@@ -199,7 +153,7 @@ async function pilot(args: string[]) {
         tools: { allow: ["moon_search", "moon_read"] },
         plugins: {
           allow: ["moon", "openai", "codex"],
-          load: { paths: [plugin, codexPlugin] },
+          load: { paths: [plugin] },
           slots: { contextEngine: "legacy", memory: "none" },
           entries: {
             moon: {
@@ -212,21 +166,7 @@ async function pilot(args: string[]) {
                 embeddingEnabled: false,
               },
             },
-            codex: {
-              enabled: true,
-              config: {
-                supervision: { enabled: false },
-                sessionCatalog: { enabled: false },
-                appServer: {
-                  transport: "stdio",
-                  homeScope: "user",
-                  command: codex,
-                  args: serverArgs,
-                  sandbox: "read-only",
-                  approvalPolicy: "never",
-                },
-              },
-            },
+            codex: pilotCodexEntry(codex),
           },
         },
       },

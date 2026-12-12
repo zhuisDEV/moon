@@ -135,14 +135,16 @@ Deno.test("source tool registers optionally with trusted V2 owner context", () =
   const registered: Array<Record<string, unknown>> = [];
   moonPlugin.register({
     ...api,
-    registerTool(factory: Record<string, unknown>, options: unknown) {
-      registered.push({ factory, options });
+    registerTool(factory: Record<string, unknown>, options: { name: string }) {
+      if (options.name === "moon_source_learn") {
+        registered.push({ factory, options });
+      }
     },
     registerContextEngine() {},
     registerCompactionProvider() {},
     registerService() {},
   });
-  equals(registered.length, 7);
+  equals(registered.length, 1);
   equals(registered[0].options, {
     name: "moon_source_learn",
     optional: true,

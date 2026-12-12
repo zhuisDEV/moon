@@ -1,16 +1,18 @@
 //! Read-only agent access to explicitly published wording.
 use crate::Store;
 use crate::chunking::sha256_hex;
-use crate::memory::chat_fallback_score;
+use crate::memory::{
+    chat_fallback_score, identifier_tokens, is_cjk, is_question_word, question_subject,
+};
 use crate::publication::MAX_PUBLICATION_BYTES;
 use crate::relationships::{Relation, linked_neighbours};
-use crate::store::safe_fts_queries;
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-const SEARCH_LIMIT: usize = 5;
+pub(crate) const SEARCH_LIMIT: usize = 5;
+const LITERAL_SCORE: usize = 100;
 const EXCERPT_CHARS: usize = 320;
 const PUBLICATION_URI: &str = "memory://publication/";
 // Shared by search, fuzzy fallback and exact reads. A matching scope or a
@@ -45,21 +47,107 @@ pub struct VaultRecord {
     pub text: String,
 }
 
-impl Store {
-    pub fn vault_search(&self, query: &str) -> Result<Vec<VaultMatch>> {
+// Keep query processing independent of the contents and size of other audiences.
+pub(crate) struct VaultQuery {
+    raw: String,
+    codes: BTreeSet<String>,
+    words: Vec<String>,
+    han_phrases: Vec<String>,
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| (!c.is_alphanumeric() && c != '-' && c != '_') || is_cjk(c))
+        .map(|word| word.trim_matches('-'))
+        .filter(|w| w.chars().count() >= 2)
+}
+
+impl VaultQuery {
+    pub(crate) fn new(query: &str) -> Result<Self> {
         let query = query.trim();
         ensure!(
             (1..=512).contains(&query.chars().count()),
             "vault query must contain 1 to 512 characters"
         );
-        let snapshot = self.connection.unchecked_transaction()?;
-        let (strict, relaxed) = safe_fts_queries(query)?;
-        let mut hits = public_fts(&snapshot, &strict)?;
-        if hits.is_empty() && relaxed != strict {
-            hits = public_fts(&snapshot, &relaxed)?;
+        let mut han_phrases: Vec<_> = query
+            .split(|c| !is_cjk(c))
+            .filter(|phrase| phrase.chars().count() >= 2)
+            .chain(question_subject(query))
+            .map(str::to_owned)
+            .collect();
+        han_phrases.sort();
+        han_phrases.dedup();
+        han_phrases.truncate(24);
+        let mut words: Vec<_> = words(query).map(str::to_lowercase).collect();
+        words.sort();
+        words.dedup();
+        const FUNCTION_WORDS: &[&str] = &[
+            "am", "an", "as", "at", "be", "by", "did", "do", "he", "in", "is", "it", "my", "of",
+            "on", "or", "our", "to", "us", "was", "we",
+        ];
+        let is_subject = |word: &str| !is_question_word(word) && !FUNCTION_WORDS.contains(&word);
+        // Preserve literal searches for a short identifier or a stopword alone.
+        if !han_phrases.is_empty() || words.iter().any(|w| is_subject(w)) {
+            words.retain(|w| is_subject(w));
         }
-        if hits.is_empty() {
-            hits = public_fuzzy(&snapshot, query)?;
+        words.truncate(24);
+        ensure!(
+            !words.is_empty() || !han_phrases.is_empty(),
+            "search query contains no searchable terms"
+        );
+        Ok(Self {
+            raw: query.to_owned(),
+            codes: identifier_tokens(query)
+                .map(str::to_ascii_lowercase)
+                .collect(),
+            words,
+            han_phrases,
+        })
+    }
+
+    pub(crate) fn score(&self, text: &str) -> Option<usize> {
+        if !self.codes.is_empty() {
+            let present: BTreeSet<_> = identifier_tokens(text)
+                .map(str::to_ascii_lowercase)
+                .collect();
+            if !self.codes.is_subset(&present) {
+                return None;
+            }
+        }
+        let body_words: BTreeSet<_> = words(text).map(str::to_lowercase).collect();
+        let matched = self
+            .words
+            .iter()
+            .filter(|w| body_words.contains(*w))
+            .count()
+            + self
+                .han_phrases
+                .iter()
+                .filter(|p| text.contains(p.as_str()))
+                .count();
+        if matched != 0 || !self.codes.is_empty() {
+            Some(LITERAL_SCORE + matched)
+        } else {
+            chat_fallback_score(&self.raw, text)
+                .map(|s| (s * (LITERAL_SCORE - 1) as f64).round() as usize)
+        }
+    }
+
+    pub(crate) fn excerpt(&self, text: &str) -> String {
+        match_excerpt(text, self.words.iter().chain(&self.han_phrases))
+    }
+
+    pub(crate) fn allows_associations(&self, score: usize) -> bool {
+        self.codes.is_empty() && score >= LITERAL_SCORE
+    }
+}
+
+impl Store {
+    pub fn vault_search(&self, query: &str) -> Result<Vec<VaultMatch>> {
+        let query = VaultQuery::new(query)?;
+        let snapshot = self.connection.unchecked_transaction()?;
+        let mut hits = public_matches(&snapshot, &query)?;
+        if hits.is_empty() && query.codes.is_empty() {
+            hits = public_fuzzy(&snapshot, &query.raw)?;
         }
         let mut records = Vec::new();
         for (uri, chunk) in hits {
@@ -70,7 +158,7 @@ impl Store {
                 records.push(VaultMatch {
                     reference: record.reference,
                     kind: record.kind,
-                    excerpt: match_excerpt(&chunk, query),
+                    excerpt: query.excerpt(&chunk),
                     links: linked_neighbours(&snapshot, id, 2)?
                         .into_iter()
                         .map(|(_, relation)| relation)
@@ -99,36 +187,99 @@ impl Store {
     }
 }
 
-fn public_fts(snapshot: &Transaction<'_>, expression: &str) -> Result<Vec<(String, String)>> {
-    // FTS5's BM25 uses corpus-wide statistics, including private documents.
-    // Each pair of one-byte highlight markers counts one matching span here.
-    // Only that public chunk's matches influence its score.
-    let sql = format!(
-        "WITH published AS ({PUBLIC_RECORDS})
-         SELECT p.source_uri,c.content FROM chunk_fts
-         JOIN chunks c ON c.id=chunk_fts.rowid
-         JOIN published p ON p.id=c.document_id
-         WHERE chunk_fts MATCH ?2
-         ORDER BY length(CAST(highlight(chunk_fts,1,'<','>') AS BLOB))
-                  - length(CAST(chunk_fts.content AS BLOB)) DESC,
-                  p.source_uri,c.ordinal"
-    );
-    let mut statement = snapshot.prepare_cached(&sql)?;
-    let mut rows = statement.query(params![MAX_PUBLICATION_BYTES as i64, expression])?;
-    let mut seen = BTreeSet::new();
-    let mut matches = Vec::new();
-    // Group before applying the public record limit. Later hits from the same
-    // publication cannot hide another record or replace its best chunk.
-    while let Some(row) = rows.next()? {
-        let uri: String = row.get(0)?;
-        if seen.insert(uri.clone()) {
-            matches.push((uri, row.get(1)?));
-            if matches.len() == SEARCH_LIMIT {
-                break;
+fn public_matches(snapshot: &Transaction<'_>, query: &VaultQuery) -> Result<Vec<(String, String)>> {
+    // unicode61 conflates RM-728 with RM_728 and can hide identifiers next
+    // to Han text. Check whole codes in approved wording before limiting hits.
+    if let Some(code) = query.codes.first() {
+        let sql = format!(
+            "WITH published AS ({PUBLIC_RECORDS})
+             SELECT source_uri,body FROM published WHERE instr(lower(body),?2)>0"
+        );
+        let mut stmt = snapshot.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params![MAX_PUBLICATION_BYTES as i64, code])?;
+        let mut best = Vec::new();
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(1)?;
+            if let Some(score) = query.score(&body) {
+                let hit = (std::cmp::Reverse(score), row.get::<_, String>(0)?, body);
+                let pos = best.partition_point(|prev| prev < &hit);
+                if pos < SEARCH_LIMIT {
+                    best.insert(pos, hit);
+                    best.truncate(SEARCH_LIMIT);
+                }
             }
         }
+        return Ok(best.into_iter().map(|(_, uri, body)| (uri, body)).collect());
     }
-    Ok(matches)
+    if query.han_phrases.is_empty() {
+        // Use the index intersection first. A full match avoids visiting broad
+        // postings for each individual search term on an otherwise selective query.
+        let expression = query
+            .words
+            .iter()
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let sql = format!(
+            "WITH published AS ({PUBLIC_RECORDS})
+             SELECT p.source_uri,c.content,min(c.ordinal) FROM chunk_fts
+             JOIN chunks c ON c.id=chunk_fts.rowid
+             JOIN published p ON p.id=c.document_id AND instr(p.body,c.content)>0
+             WHERE chunk_fts MATCH ?2 GROUP BY p.source_uri ORDER BY p.source_uri LIMIT ?3"
+        );
+        let mut stmt = snapshot.prepare_cached(&sql)?;
+        // SQLite selects c.content from the row supplying min(ordinal).
+        let full = stmt
+            .query_map(
+                params![
+                    MAX_PUBLICATION_BYTES as i64,
+                    expression,
+                    SEARCH_LIMIT as i64
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !full.is_empty() || query.words.len() == 1 {
+            return Ok(full);
+        }
+    }
+    // Count different subject terms per eligible record. Repetitions in a chunk or across
+    // overlapping chunks get one vote, and private documents never contribute statistics.
+    // unicode61 indexes an unspaced Chinese sentence as one token. Match a literal Han
+    // phrase against the approved body, including publications outside the fuzzy sample.
+    // A phrase alone (ordinal -1) cannot satisfy a mixed query that also
+    // contains searchable words. Require at least one indexed word in that case.
+    let sql = format!(
+        "WITH published AS NOT MATERIALIZED ({PUBLIC_RECORDS}), hits AS (
+            SELECT p.id,p.source_uri,c.ordinal,term.value FROM json_each(?2) term
+            CROSS JOIN chunk_fts('\"' || term.value || '\"') f
+            JOIN chunks c ON c.id=f.rowid
+            JOIN published p ON p.id=c.document_id AND instr(p.body,c.content)>0
+            UNION ALL
+            SELECT p.id,p.source_uri,-1,term.value FROM json_each(?3) term
+            CROSS JOIN published p WHERE instr(p.body,term.value)>0
+         ), ranked AS (
+            SELECT id,source_uri,min(ordinal) AS first_chunk,count(DISTINCT value) AS coverage
+            FROM hits GROUP BY id,source_uri
+            HAVING json_array_length(?2)=0 OR max(ordinal)>=0
+            ORDER BY coverage DESC,source_uri LIMIT ?4
+         )
+         SELECT r.source_uri,coalesce(c.content,d.body) FROM ranked r
+         JOIN documents d ON d.id=r.id
+         LEFT JOIN chunks c ON c.document_id=r.id AND c.ordinal=r.first_chunk
+         ORDER BY r.coverage DESC,r.source_uri"
+    );
+    let mut statement = snapshot.prepare_cached(&sql)?;
+    let rows = statement.query_map(
+        params![
+            MAX_PUBLICATION_BYTES as i64,
+            serde_json::to_string(&query.words)?,
+            serde_json::to_string(&query.han_phrases)?,
+            SEARCH_LIMIT as i64
+        ],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn public_fuzzy(snapshot: &Transaction<'_>, query: &str) -> Result<Vec<(String, String)>> {
@@ -207,14 +358,13 @@ fn public_record_with_id(
     )))
 }
 
-fn match_excerpt(chunk: &str, query: &str) -> String {
+fn match_excerpt<'a>(chunk: &str, terms: impl Iterator<Item = &'a String>) -> String {
     if chunk.chars().count() <= EXCERPT_CHARS {
         return chunk.to_owned();
     }
     // ASCII case folding keeps byte offsets valid for the original UTF-8.
     let lower = chunk.to_ascii_lowercase();
-    let anchor = query
-        .split_whitespace()
+    let anchor = terms
         .filter_map(|term| {
             lower
                 .find(&term.to_ascii_lowercase())

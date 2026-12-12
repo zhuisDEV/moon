@@ -240,3 +240,145 @@ fn chinese_pass_and_after_hours_rule() {
         decoy_query: "星形镜",
     });
 }
+
+#[path = "support/graph_vault.rs"]
+mod graph_vault;
+
+#[derive(serde::Deserialize)]
+struct DiscoveryCase<'a> {
+    left: &'a str,
+    right: &'a str,
+    distractor: &'a str,
+    forward: &'a str,
+    reverse: &'a str,
+    correction: &'a str,
+    updated: &'a str,
+    #[serde(default)]
+    nearby: bool,
+}
+
+#[test]
+fn bilingual_discovery_before_and_after_correction() {
+    use graph_vault::{GUEST, OWNER, Vault, id, pair};
+    use moon::{config, learning::budget::WorkerBudget};
+    use rusqlite::Connection;
+
+    let cases: Vec<DiscoveryCase> =
+        serde_json::from_str(include_str!("fixtures/graph-identifiers.json")).unwrap();
+    let mut misses = Vec::new();
+    for case in cases {
+        let mut v = Vault::new();
+        let db = Connection::open(v.store.path()).unwrap();
+        let mut cfg = config::init_automatic(v.store.path().parent().unwrap(), &[]).unwrap();
+        // The two simulated days share a wall-clock ledger. The loops below
+        // cap each day separately at 24 initial decisions and eight reviews.
+        cfg.learning.daily_calls.as_mut().unwrap().links = 48;
+        let policy = WorkerBudget::new(&cfg.learning, 48).unwrap();
+        // Distant pairs are neither neighbours nor the oldest or midpoint sample.
+        // The nearby control has no shared terms and relies on local sampling.
+        if !case.nearby {
+            v.fact(OWNER, "orchestra", "The concert opens on Saturday.", None);
+        }
+        let a = v.fact(OWNER, "subject", case.left, None);
+        let guest = v.fact(GUEST, "unrelated", case.left, None);
+        if !case.nearby {
+            for i in 0..8 {
+                v.fact(
+                    OWNER,
+                    &format!("archive:{i}"),
+                    &format!("Parcel TK{i:04} is at reception."),
+                    None,
+                );
+            }
+        }
+        let b = v.fact(OWNER, "location", case.right, None);
+        let decoy = v.fact(OWNER, "other", case.distractor, None);
+        for day in 1..=2 {
+            v.reopen();
+            v.store.set_worker_budget(policy);
+            let (target, reverse) = if day == 1 {
+                (b, case.reverse)
+            } else {
+                (
+                    v.fact(OWNER, "location", case.correction, Some(b)),
+                    case.updated,
+                )
+            };
+            let mut nominations = 0;
+            let mut negatives = 0;
+            let mut decoys = 0;
+            for _ in 0..24 {
+                // Simulate hourly polls without changing priorities or pairs.
+                db.execute(
+                    "UPDATE relationship_discovery SET completed_at_ms=0,audit_at_ms=0",
+                    [],
+                )
+                .unwrap();
+                let p = v.next(None);
+                if p["status"] == "idle" {
+                    continue;
+                }
+                let hit = pair(&p, a, target);
+                nominations += usize::from(hit);
+                negatives += usize::from(!hit);
+                if pair(&p, a, decoy) || pair(&p, target, decoy) {
+                    decoys += 1;
+                    if !case.nearby {
+                        // Unrelated codes may still be sampled, never boosted.
+                        let priority: i64 = db
+                            .query_row(
+                                "SELECT priority FROM relationship_jobs WHERE id=?1",
+                                [id(&p)],
+                                |r| r.get(0),
+                            )
+                            .unwrap();
+                        assert_eq!(priority, 0, "{}", case.forward);
+                    }
+                }
+                v.propose(&p, hit);
+            }
+            // Neither nomination nor an old approval may grant traversal.
+            assert_eq!(v.recall(case.forward, &[OWNER]), vec![a]);
+            assert_eq!(v.recall(reverse, &[OWNER]), vec![target]);
+            let mut approvals = 0;
+            for _ in 0..8 {
+                let p = v.next(Some(&format!("2026-12-{day:02}")));
+                if p["status"] == "idle" {
+                    break;
+                }
+                assert!(pair(&p, a, target));
+                v.approve(&p, "linked");
+                approvals += 1;
+            }
+            let (pending, dirty, windows): (u32, u32, u32) = db.query_row(
+                "SELECT (SELECT count(*) FROM relationship_jobs WHERE state IN ('l1','review','l2')),
+                        (SELECT count(*) FROM relationship_pending),
+                        (SELECT count(*) FROM relationship_discovery_windows WHERE before_id>0)",
+                [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).unwrap();
+            eprintln!(
+                "{} day={day} nominations={nominations} negatives={negatives} decoys={decoys} approvals={approvals} pending={pending} dirty={dirty} windows={windows}",
+                case.forward
+            );
+            assert_eq!((pending, dirty, windows), (0, 0, 0));
+            assert_eq!(nominations, approvals);
+            assert_eq!(v.recall(case.forward, &[GUEST]), vec![guest]);
+            assert!(v.recall(reverse, &[GUEST]).is_empty());
+            if day == 2 {
+                assert!(v.recall(case.reverse, &[OWNER]).is_empty());
+            }
+            for q in [case.forward, reverse] {
+                assert!(v.recall(q, &[OWNER, GUEST]).is_empty());
+                assert!(v.recall(q, &[]).is_empty());
+            }
+            if approvals == 0 {
+                misses.push((case.forward, day));
+            } else {
+                assert_eq!(approvals, 1);
+                assert_eq!(v.recall(case.forward, &[OWNER]), vec![a, target]);
+                assert_eq!(v.recall(reverse, &[OWNER]), vec![a, target]);
+            }
+        }
+    }
+    assert!(misses.is_empty(), "missing nominations: {misses:?}");
+}

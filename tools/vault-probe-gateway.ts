@@ -4,7 +4,10 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 
 type ProbeConfig = {
   gateway?: { http?: Record<string, unknown> };
-  agents: { defaults: Record<string, unknown> };
+  agents: {
+    defaults: Record<string, unknown>;
+    list?: Record<string, unknown>[];
+  };
   plugins: Record<string, unknown>;
   tools: Record<string, unknown>;
   models?: Record<string, unknown>;
@@ -178,6 +181,7 @@ export async function startVaultGateway(options: {
           : { auth: { mode: "token" }, controlUi: { enabled: false } }),
       },
       agents: {
+        ...config.agents,
         defaults: {
           ...config.agents.defaults,
           workspace: join(root, "workspace"),

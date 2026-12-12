@@ -1,0 +1,75 @@
+[
+  {
+    "left": "The kestrel badge is registered as RM-728.",
+    "right": "Collect RM-728 at the boathouse.",
+    "distractor": "Collect RM-729 at the gatehouse.",
+    "forward": "kestrel",
+    "reverse": "boathouse",
+    "correction": "Pickup for rm-728 has moved to the observatory.",
+    "updated": "observatory"
+  },
+  {
+    "left": "海棠组的出入证是RM_728。",
+    "right": "凭rm_728到松林取样。",
+    "distractor": "凭RM-728到杉林取样。",
+    "forward": "海棠组",
+    "reverse": "松林",
+    "correction": "现在持RM_728请到山谷集合。",
+    "updated": "山谷"
+  },
+  {
+    "left": "The harbour launch nickname is Minnow, code FV-317.",
+    "right": "小鱼号FV-317停在南堤。",
+    "distractor": "小渔号FV-371停在北堤。",
+    "forward": "Minnow",
+    "reverse": "南堤",
+    "correction": "FV-317 now berths at Riverside.",
+    "updated": "Riverside"
+  },
+  {
+    "nearby": true,
+    "left": "The gilded compass is our survey prize.",
+    "right": "这件奖品存放在橡木柜里。",
+    "distractor": "这件展品存放在玻璃柜里。",
+    "forward": "gilded",
+    "reverse": "橡木柜",
+    "correction": "那件奖品已移到阁楼。",
+    "updated": "阁楼"
+  },
+  {
+    "left": "The observatory assigned BV-583 to the meteorite exhibit.",
+    "right": "编号bv-583的运输箱存放在榕树码头。",
+    "distractor": "编号BV-538的运输箱存放在松林码头。",
+    "forward": "meteorite",
+    "reverse": "榕树",
+    "correction": "The shipping crate for BV-583 is now stored at Kingfisher Wharf.",
+    "updated": "Kingfisher"
+  },
+  {
+    "left": "风筝节的演出被分配了编号HK_294。",
+    "right": "The lighting cue for hk_294 uses a violet spotlight.",
+    "distractor": "The lighting cue for HK_295 uses a green spotlight.",
+    "forward": "风筝节",
+    "reverse": "violet",
+    "correction": "演出编号HK_294的灯光提示改用琥珀色聚光灯。",
+    "updated": "琥珀色"
+  },
+  {
+    "left": "The ceramic teapot carries the accession tag nq-761.",
+    "right": "For NQ-761 the insurance certificate is filed in the walnut cabinet.",
+    "distractor": "For NQ-767 the insurance certificate is filed in the oak cabinet.",
+    "forward": "teapot",
+    "reverse": "walnut",
+    "correction": "For NQ-761 the insurance certificate is now filed in the maple cabinet.",
+    "updated": "maple"
+  },
+  {
+    "left": "海豚的声纹样本标记为PX_407号。",
+    "right": "档案px_407由白鹭实验室保管。",
+    "distractor": "档案PX_470由云杉实验室保管。",
+    "forward": "海豚",
+    "reverse": "白鹭",
+    "correction": "档案PX_407现由珊瑚实验室保管。",
+    "updated": "珊瑚"
+  }
+]

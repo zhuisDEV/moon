@@ -146,7 +146,7 @@ Deno.test("topic tool registration matches manifest contracts and fails closed f
     await Deno.readTextFile(new URL("./openclaw.plugin.json", import.meta.url)),
   );
   const { api, context } = fixture();
-  const registrations: Array<Record<string, unknown>> = [];
+  const registrations: string[] = [];
   moonPlugin.register({
     ...api,
     registerContextEngine() {},
@@ -159,10 +159,10 @@ Deno.test("topic tool registration matches manifest contracts and fails closed f
       assert(manifest.contracts.tools.includes(options.name));
       equals(manifest.toolMetadata[options.name].optional, options.optional);
       equals(factory.contextVersion, 2);
-      registrations.push({ factory, options });
+      registrations.push(options.name);
     },
   });
-  equals(registrations.length, 7);
+  equals(registrations.toSorted(), manifest.contracts.tools.toSorted());
   equals(
     __moonTest.createTopicCompileTool(api, {
       ...context,

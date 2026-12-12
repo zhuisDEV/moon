@@ -7,10 +7,12 @@ arrivals and the original 144-turn history with daily reservations enabled and
 disabled. The new trials used no provider requests. Keep live OpenClaw unchanged
 pending real-route cost and quality qualification.
 
-The local run passed 506 Rust tests, 229 adapter tests and 58 development tool
-tests. Both 14-day simulations passed separately. The signed upgrade rehearsal
-remains unverified for schema 28. It requires the published 2.9.5 package, a
-packaged candidate and stock OpenClaw. Clippy, Deno lint and formatting passed.
+The
+[three-session supplier trial](vault-judgement.md#three-session-supplier-trial)
+checks a pronoun, an implicit correction and an ambiguous reference against
+saved originals. The [signed upgrade rehearsal](#upgrade-and-restore) requires
+the published 2.9.5 package, a clean local bundle and stock OpenClaw. Record its
+result for the release commit independently of history or model tests.
 
 ## Schema 27 reliability checks
 
@@ -152,6 +154,20 @@ Ordinary-turn overhead, explicit lookup latency and local SQLite retrieval
 measure different operations. Timing on a live model or external chat transport
 will also include provider and delivery latency.
 
+## Private recall in a fresh Sol chat
+
+On 10 December 2026, a local fixture saved a private rehearsal seal and
+corrected it in an isolated OpenClaw 2026.12.7 Control UI draft. A fresh draft
+for the same person asked Sol for the current identifier and its Moon evidence.
+The question contained neither value. With the built-in context engine,
+`gpt-6.2-sol` called `moon_private_search` and then `moon_private_read`. The
+delivered answer contained `Copper-2cd54f06` and
+`moon:evidence:391998e4f77497fa21c9113ee0467a14`, exactly matching the
+correction receipt. Public search returned zero records for the same subject.
+Generic HTTP calls to all three private tools were denied. This run covers one
+synthetic, citation-requested recall in an authenticated personal draft.
+[Reproduce the private chat](vault-writes.md#isolated-verification)
+
 ## What an auditor can verify
 
 The export tests open archives offline and traverse record IDs. They cover a
@@ -272,7 +288,8 @@ post-restart rollback with four built-in engine profiles. These covered native
 memory, a custom provider, disabled memory and implicit defaults. Each profile’s
 configuration remained byte-identical. A separate stock Gateway inspection
 confirmed that the vault adapter was active with its seven tools and zero Moon
-conversation hooks. [Development updater](updating.md#development-vault-updater)
+conversation hooks.
+[Choose the upgrade path](updating.md#choose-the-upgrade-path)
 
 The packaged 2.10.0 candidate at `f787b14` also passed a stock Gateway rehearsal
 from the production-signed 2.9.5 package. Only the test process trusted the

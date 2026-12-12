@@ -313,6 +313,62 @@ fn lexical_fallback_matches_whole_identifiers_inside_han_without_guessing_digits
     assert_eq!(context.memories[0].content, private);
 }
 
+fn fill_recency_window(store: &mut Store) {
+    for batch in 0..16 {
+        let lines: Vec<_> = (0..32)
+            .map(|i| format!("Report {} is archived.", batch * 32 + i))
+            .collect();
+        let job = queue(store, A, batch + 2, &lines.join("\n"));
+        let proposals: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| proposal(&format!("archive:{batch}:{i}"), line, None))
+            .collect();
+        apply(store, &job, json!(proposals)).unwrap();
+    }
+}
+
+#[test]
+fn a_distant_implicit_correction_can_find_a_whole_code_across_languages() {
+    let home = tempfile::tempdir().unwrap();
+    let mut store = Store::open(home.path().join("moon.sqlite"), 8).unwrap();
+    let text = "Collect RM-728 at the boathouse.";
+    let seed = queue(&mut store, A, 1, text);
+    apply(
+        &mut store,
+        &seed,
+        json!([proposal("launch:pickup", text, None)]),
+    )
+    .unwrap();
+    let poll = review::prepare(&mut store, "l1", 4, None, 60_000, None, false).unwrap();
+    assert_eq!(poll["status"], "idle");
+    fill_recency_window(&mut store);
+
+    // No shared subject words, explicit correction command or supplied target ID.
+    let change = "凭rm-728现在去盐仓领取。";
+    let job = queue(&mut store, A, 30, change);
+    let scope = job["scope"].as_str().unwrap();
+    let candidates = related(home.path(), scope, change);
+    assert_eq!(candidates.len(), 1);
+    let old = &candidates[0];
+    assert_eq!(old["content"], text);
+    assert!(related(home.path(), scope, "RM_728").is_empty());
+    assert!(related(home.path(), scope, "RM-729").is_empty());
+    apply(
+        &mut store,
+        &job,
+        json!([proposal(
+            old["canonical_key"].as_str().unwrap(),
+            change,
+            old["document_id"].as_i64()
+        )]),
+    )
+    .unwrap();
+    let current = related(home.path(), scope, "RM-728");
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0]["content"], change);
+}
+
 #[test]
 fn indexed_subjects_survive_a_full_recency_window_without_expanding_it() {
     let home = tempfile::tempdir().unwrap();
@@ -328,18 +384,7 @@ fn indexed_subjects_survive_a_full_recency_window_without_expanding_it() {
     // Real graph discovery indexes the first record even with no pair to judge.
     let poll = review::prepare(&mut store, "l1", 4, None, 60_000, None, false).unwrap();
     assert_eq!(poll["status"], "idle");
-    for batch in 0..16 {
-        let lines: Vec<_> = (0..32)
-            .map(|i| format!("Report {} is archived.", batch * 32 + i))
-            .collect();
-        let job = queue(&mut store, A, batch + 2, &lines.join("\n"));
-        let proposals: Vec<_> = lines
-            .iter()
-            .enumerate()
-            .map(|(i, line)| proposal(&format!("archive:{batch}:{i}"), line, None))
-            .collect();
-        apply(&mut store, &job, json!(proposals)).unwrap();
-    }
+    fill_recency_window(&mut store);
     let scope = seed["scope"].as_str().unwrap();
     let results = related(home.path(), scope, "设备WQ9018改为夜班交接。");
     assert_eq!(results.len(), 1);

@@ -1,7 +1,7 @@
 # Support
 
 Start with [Getting started](docs/getting-started.md), the
-[upgrade checklist](docs/updating.md#upgrade-checklist), or the
+[upgrade paths](docs/updating.md#choose-the-upgrade-path), or the
 [skill refresh instructions](docs/updating.md#refresh-the-agent-skill).
 
 ## Where to get help
@@ -22,6 +22,12 @@ Start with [Getting started](docs/getting-started.md), the
 3. Command you ran.
 4. Moon's fixed error code and redacted diagnostic output.
 5. Minimal reproducible steps.
+
+For Moon 2.10.0, confirm OpenClaw 2026.12.7 or later, schema 28 and matching
+binary, adapter and skill versions. For on-demand lookup, report the tool name,
+whether the request came from an unshared personal draft and whether the tool
+was missing, refused access or returned no match. Leave out user identities,
+queries, references, quotations and archive contents.
 
 For automatic recall problems, also include the OpenClaw version, the main model
 selected for that turn, the context-engine and native-memory slots, the Moon

@@ -122,11 +122,51 @@ of automatic and explicit work, failures and fallback routes. A real-binary
 adapter rehearsal runs scripted responses, restarts the worker and checks that
 an exhausted allowance leaves untouched intake jobs unleased.
 
+## Bilingual identifier discovery
+
+The [eight cases](../tests/fixtures/graph-identifiers.json) run in separate
+temporary vaults. Seven put eight unrelated records between two facts sharing a
+code. One nearby pair shares no words. The cases include aliases, similar names,
+a second speaker using the same wording and a change of location or instruction.
+The last four cases were held out during development.
+
+The [test](../tests/graph_quality.rs) gives each vault 24 initial polls and
+eight nightly review slots per simulated day. The worker chooses the pairs. A
+scripted judge recognises the intended pair and a separate scripted review
+approves it. Day two replaces the right-hand fact. Queries on each side omit the
+identifier so that a direct code match cannot stand in for a link.
+
+| Measure across eight vaults                                | Before fix | Whole codes |
+| ---------------------------------------------------------- | ---------: | ----------: |
+| Intended pairs nominated on day one                        |        1/8 |         8/8 |
+| Intended pairs nominated after correction                  |        2/8 |         8/8 |
+| Held-out pairs nominated before / after correction         |  0/4 · 1/4 |   4/4 · 4/4 |
+| Unrelated nominations dismissed                            |         30 |          30 |
+| Initial decisions / separate approvals                     |     33 / 3 |     46 / 16 |
+| Current pairs recalled in both directions across both days |       3/16 |       16/16 |
+| Wrong links, stale reads or audience leaks                 |          0 |           0 |
+| Extra days to drain                                        |          0 |           0 |
+
+The comparison used the local checkout after integrating PR #28 (`be1e838`).
+Splitting `RM-728` discarded both the short prefix and the numeric suffix.
+Preserving whole codes added 13 useful nominations and their 13 reviews. Both
+runs finished each day with zero queued decisions, unindexed changes or
+outstanding sampling windows. These outcomes measure discovery and retrieval
+with scripted decisions. They do not estimate model accuracy on new
+conversations.
+
+A [separate correction test](../tests/learning_corrections.rs) puts 512 newer
+records after an English pickup instruction. The original lookup returned no
+candidate for an implicit Chinese update. The fixed lookup returned the one
+matching record and excluded the same digits with a different separator.
+
 ## Reproduce offline
 
 Run from the repository with local Rust dependencies and Deno available.
 
 ```sh
+cargo test --locked --offline --test graph_quality bilingual_discovery -- --nocapture
+cargo test --locked --offline --test learning_corrections a_distant_implicit
 cargo test --locked --offline --test graph_sustained -- --ignored --test-threads=1 --nocapture
 cargo test --locked --offline --test worker_limits
 cargo test --locked --offline --lib learning::budget

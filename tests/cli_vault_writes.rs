@@ -664,3 +664,207 @@ fn schema_25_preserves_weekly_history_without_fabricating_older_receipts() {
     assert_eq!(manifest["record_counts"]["category_revision"], 1);
     assert!(manifest["record_counts"]["weekly_review"].is_null());
 }
+
+fn private_search(home: &Path, reader: &str, query: &str) -> Value {
+    let output = cli(home)
+        .args(["private-search", "--reader", reader])
+        .write_stdin(query)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    serde_json::from_slice::<Value>(&output).unwrap()["records"].clone()
+}
+
+fn private_read(home: &Path, reader: &str, reference: &str) -> Value {
+    let output = cli(home)
+        .args(["private-read", "--reader", reader, "--reference", reference])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    serde_json::from_slice::<Value>(&output).unwrap()["record"].clone()
+}
+
+#[test]
+fn private_search_requires_whole_identifiers_even_with_shared_words() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let owner = "openclaw:reader-a";
+    for (n, code) in ["RM-728", "RM_728", "RM-729"].iter().enumerate() {
+        let text = format!("Pickup 凭{code}到门口。");
+        let key = admit(
+            home,
+            n as u64 + 1,
+            owner,
+            &[owner],
+            &format!("Remember: {text}"),
+        );
+        write(home, &key, &text, None).unwrap();
+    }
+    let hits = private_search(home, owner, "pickup rm-728");
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(hits[0]["excerpt"], "Pickup 凭RM-728到门口。");
+    assert_eq!(private_search(home, owner, "pickup RM-721"), json!([]));
+}
+
+#[test]
+fn private_lookup_opens_only_current_authorised_revisions_and_their_originals() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let owner = "openclaw:reader-a";
+    let other = "openclaw:reader-b";
+    let old = "The beacon marker is amber.";
+    let new = "The beacon marker is copper.";
+    let initial = admit(home, 1, owner, &[owner], &format!("Remember: {old}"));
+    let saved = write(home, &initial, old, None).unwrap();
+    let old_revision = saved["record"]["revision"].as_str().unwrap();
+    let key = admit(
+        home,
+        2,
+        owner,
+        &[owner],
+        &format!("Correct {old_revision}: {new}"),
+    );
+    let correction = write(home, &key, new, Some(old_revision)).unwrap();
+    let revision = correction["record"]["revision"].as_str().unwrap();
+    let stable = saved["record"]["reference"].as_str().unwrap();
+    assert_eq!(
+        private_search(home, owner, "What is the beacon marker?"),
+        json!([{"reference":revision,"kind":"fact","excerpt":new}])
+    );
+    let record =
+        json!({"reference":revision,"kind":"fact","text":new,"citation":correction["citation"]});
+    assert_eq!(private_read(home, owner, revision), record);
+    assert_eq!(private_read(home, owner, stable), record);
+    assert_eq!(private_read(home, owner, old_revision), Value::Null);
+    assert_eq!(private_search(home, other, "beacon"), json!([]));
+    assert_eq!(private_read(home, other, revision), Value::Null);
+    assert_eq!(private_read(home, other, stable), Value::Null);
+    // Deactivating the supporting original takes effect on the next read,
+    // including previously issued references. No scheduler pass is needed.
+    Connection::open(db(home)).unwrap().execute(
+        "UPDATE documents SET active=0 WHERE id=(SELECT document_id FROM evidence_sessions WHERE session_id='synthetic-turn-2')", []).unwrap();
+    assert_eq!(private_search(home, owner, "beacon"), json!([]));
+    assert_eq!(private_read(home, owner, revision), Value::Null);
+}
+
+#[test]
+fn private_lookup_can_cite_a_learned_decision_without_a_write_receipt() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let owner = "openclaw:reader-a";
+    let key = format!("{:064x}", 3);
+    let owners = vec![owner.to_owned()];
+    let session = "pre-vault-intake-session";
+    let mut store = Store::open(db(home), 8).unwrap();
+    store
+        .bind_turn_owners(&key, &owners, owner, &owners)
+        .unwrap();
+    let scope = store.admitted_memory_scope(&key, session).unwrap();
+    let original = "我们约定蓝色标签用来标记库存。";
+    store
+        .record_turn_evidence(
+            EvidenceInput {
+                session_id: session.into(),
+                scope: scope.clone(),
+                title: None,
+                content: format!("User:\n{original}"),
+                completed_at_ms: 3,
+                metadata_json: "{}".into(),
+            },
+            Some(&key),
+        )
+        .unwrap();
+    store
+        .distill_memory(moon::DistillInput {
+            canonical_key: "stock.labels".into(),
+            memory_kind: "decision".into(),
+            scope: scope.clone(),
+            title: None,
+            content: original.into(),
+            importance: 0.8,
+            confidence: 1.0,
+            pinned: false,
+            evidence_session_id: session.into(),
+            evidence_quote: original.into(),
+            supersedes: None,
+            valid_until_ms: None,
+        })
+        .unwrap();
+    let hits = private_search(home, owner, "蓝色标签");
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    let reference = hits[0]["reference"].as_str().unwrap();
+    assert!(reference.starts_with("moon:private:"));
+    let record = private_read(home, owner, reference);
+    assert_eq!(record["citation"]["quote"], original);
+    assert_eq!(record["kind"], "decision");
+    assert_eq!(record["reference"], reference);
+    assert_eq!(
+        private_read(home, "openclaw:another-reader", reference),
+        Value::Null
+    );
+
+    let bundle = home.join("audit.tar.gz");
+    moon::audit::export(&store, &scope, &bundle).unwrap();
+    let archive = std::fs::File::open(bundle).unwrap();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let data = archive
+        .entries()
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|e| e.path().unwrap().as_ref() == Path::new("memories.jsonl"))
+        .unwrap();
+    let rows: Vec<Value> = serde_json::Deserializer::from_reader(data)
+        .into_iter()
+        .collect::<serde_json::Result<_>>()
+        .unwrap();
+    let edition = rows
+        .iter()
+        .find(|r| r["private_reference"] == reference)
+        .unwrap();
+    let support = rows
+        .iter()
+        .find(|r| r["private_reference"] == record["citation"]["reference"])
+        .unwrap();
+    assert_eq!(edition["citations"][0], support["id"]);
+    let source = rows
+        .iter()
+        .find(|r| r["id"] == support["original"])
+        .unwrap();
+    assert_eq!(source["text"], original);
+}
+
+#[test]
+fn private_lookup_requires_the_current_master_binding_for_a_discord_principal() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let wording = "The calibration colour is green.";
+    let key = admit(home, 1, A, &[A], &format!("Remember: {wording}"));
+    let saved = write(home, &key, wording, None).unwrap();
+    let reference = saved["record"]["revision"].as_str().unwrap();
+    let args = ["private-read", "--reader", A, "--reference", reference];
+    cli(home).args(args).assert().failure();
+    let profile = "01234567-89ab-4cde-8123-456789abcdef";
+    std::fs::write(
+        home.join("moon.toml"),
+        format!("[master]\nprofile_id='{profile}'\nmemory_principal='{A}'\n"),
+    )
+    .unwrap();
+    cli(home).args(args).assert().failure();
+    let bound = [
+        "--master-profile-id",
+        profile,
+        "--master-memory-principal",
+        A,
+    ];
+    cli(home).args(args).args(bound).assert().success();
+    std::fs::write(
+        home.join("moon.toml"),
+        format!("[master]\nprofile_id='{profile}'\nmemory_principal='{B}'\n"),
+    )
+    .unwrap();
+    cli(home).args(args).args(bound).assert().failure();
+}

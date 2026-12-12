@@ -30,11 +30,13 @@ bytes. Category lookup accepts a name or opaque category reference up to 128
 characters and returns member excerpts up to 160 UTF-8 bytes.
 [Weekly review](vault-weekly.md)
 
-Search tries all query terms first, then any matching term. It ranks matches by
-the spans found in each published chunk. Private records cannot change their
-order. If neither search matches, a fuzzy comparison considers up to 2,000
-eligible publications. Exact reads bypass search and use the publication
-identifier directly.
+Search prefers a full match for English subject terms, then ranks partial
+matches by the number of distinct terms they cover. It ignores English question
+words when the query contains subject terms and finds a Chinese phrase inside an
+unspaced sentence. Only eligible publications enter the ranking. If lexical
+search finds no match, a fuzzy comparison considers up to 2,000 eligible
+publications. Exact reads bypass search and use the publication identifier
+directly.
 
 ## What a reference can open
 

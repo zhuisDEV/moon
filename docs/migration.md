@@ -1,22 +1,22 @@
 # Database migration and rollback
 
-For normal Moon v2 updates, use the signed transaction in
-[updating](updating.md). You do not need to export and reimport your knowledge
-or convert Markdown files to use Moon 2.9.5. New users should follow
+For a signed update,
+[choose the upgrade path](updating.md#choose-the-upgrade-path) for your current
+engine and release. You do not need to export and reimport your knowledge or
+convert Markdown files to use Moon 2.10.0. New users should follow
 [getting started](getting-started.md). The
 [v1 migration](#legacy-v1-to-v2-migration) below applies only to the retired
 QMD/watcher runtime.
 
-Moon 2.9.5 uses database **schema 21** and accepts schemas 6 through 21. The
+Moon 2.10.0 uses database **schema 28** and accepts schemas 6 through 28. The
 runtime remains `~/.moon`, the database remains `~/.moon/state/moon.sqlite`, and
 the OpenClaw plugin ID remains `moon`. Runtime settings in `moon.toml` survive
 updates; migration does not enable L2, call a model or create a new login.
 
-The development candidate uses **schema 28**. The new migration adds an empty
-ledger of daily worker call reservations, grouped by task with separate fallback
-counts. It preserves jobs, leases and the graph audit cursor. Earlier calls
-cannot be counted retrospectively. To roll back to the previous candidate, use
-its schema-27 backup with its matching binary.
+Schema 28 adds an empty ledger of daily worker call reservations, grouped by
+task with separate fallback counts. It preserves jobs, leases and the graph
+audit cursor. Earlier calls cannot be counted retrospectively. Keep the matching
+schema-21 backup and executable for rollback to 2.9.5.
 
 Schema 27 added a cursor and counters for periodic relationship checks in the
 existing database. Schema 26 queues existing relationship candidates for
@@ -181,7 +181,7 @@ old errors remain readable. Configuration failures stop until explicit retry,
 while timeouts use the existing retry budget. Both alterations and the migration
 ledger commit are one transaction. No model is called during migration.
 
-Before deploying schema 21, rehearse migration, integrity checks and backup
+Before deploying schema 28, rehearse migration, integrity checks and backup
 restoration with a temporary `--home`. Obtain a consistent online SQLite backup
 and configuration backup before the authorised live migration. Preserve the
 previous binary with its matching database backup for rollback. Building the
