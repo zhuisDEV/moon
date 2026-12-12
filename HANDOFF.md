@@ -1,6 +1,6 @@
 # Moon developer handoff
 
-**12 December 2026 · 2.10.0 candidate · schema 28**
+**12 December 2026 · 2.10.0 · schema 28**
 
 Continue from `main`. This is a source handoff. The last released baseline for
 these tests was 2.9.5 (schema 21). Keep the candidate isolated and leave the
@@ -33,7 +33,7 @@ deno run --no-config --no-remote --no-prompt --allow-read --allow-write \
 For an existing clean clone, use `git fetch origin`, `git switch main` and
 `git merge --ff-only origin/main` in place of cloning. Keep any local edits
 intact. For a manual check use the
-[temporary vault](docs/getting-started.md#try-the-2100-vault-candidate) and
+[temporary vault](docs/getting-started.md#try-moon-in-a-temporary-vault) and
 specify both `--home` and `--database`. An inherited `MOON_DATABASE` can
 otherwise override the temporary home.
 
@@ -50,7 +50,7 @@ full build and lint checks.
 | Bounded history replay    | `ok: true`, 144 turns, 96 learned, 24 corrected, 24 linked after repair, 268 prompt decisions and zero leaks across 432 reads           |
 | Final model queues        | Zero awaiting L1, L2 or review. The final approvals wake 48 records for another index check.                                            |
 | Fourteen days of arrivals | 224 statements, 11 corrections, 28 current links, zero pairs waiting on day 14. Initial judgements including drain fell from 823 to 90. |
-| Local suites              | 506 Rust tests, 229 adapter tests and 58 development tool tests passed. Both long simulations passed separately.                        |
+| Local suites at PR #28    | 506 Rust tests, 229 adapter tests and 58 development tool tests passed. Both long simulations passed separately.                        |
 
 The [capacity report](docs/vault-capacity.md) separates queue drain from replay
 checkpoints. The replay uses recorded replies matched to exact prompts. Inspect
@@ -80,32 +80,28 @@ Neither measures live cost or general recall quality.
   [qualification](docs/vault-qualification.md) record the wider design and dated
   evidence. Migrations 26–28 cover discovery, audit and reservations.
 
-## Next experiment
+## Bilingual discovery follow-up
 
-Measure discovery on an unseen bilingual conversation set before changing
-ranking. Include implicit corrections, subject aliases, similar names, unrelated
-speakers reusing identifiers and linked facts with no shared keywords. Reserve
-some cases for a final test after tuning.
+The [offline experiment](docs/vault-capacity.md#bilingual-identifier-discovery)
+reproduced a missed match for `RM-728`. Discovery now preserves complete codes,
+including underscores and codes beside Chinese text. All eight cases passed in
+both directions before and after correction. Four were held out during
+development. Keep these as regression cases and reserve fresh conversations for
+any further tuning.
 
-Start with two distant facts sharing only `RM-728` plus a distractor labelled
-`RM-729`. Repeat with underscores and adjacent Chinese text. In
-[memory.rs](src/memory.rs), `identifier_tokens` preserves separators for literal
-recall while `relationship_terms` splits them. Discovery drops numeric-only
-pieces. Check whether the true pair gets nominated before evaluating the model's
-decision. Add regression coverage in [graph quality](tests/graph_quality.rs) and
-measure false nominations as well as misses.
+The [three-session trial](docs/vault-judgement.md#three-session-supplier-trial)
+reproduced two further misses. Full Chinese questions can now find a named
+subject. The private read for a reconciled claim selects the latest supporting
+message regardless of citation insertion order. Searches can follow one current,
+independently reviewed link. An ambiguous speaker reference remains a reason to
+ask for clarification.
 
-Compare discovery, independent approval and final recall separately at the same
-service capacity. Track wrong links, missed corrections, daily backlog, drain
-time and model attempts. Check both directions and require zero stale or
-unauthorised reads. Preserve the existing replay and sustained-workload checks.
-
-## Before release
+## Release and deployment
 
 The [six-request Astra trial](docs/vault-history.md) covered one synthetic case.
-Its allowance is spent. Any further paid host testing needs a new budget.
-Qualify a fresh isolated route for quality, latency and cost. Repeat the
-[signed upgrade and rollback rehearsal](docs/vault-qualification.md#upgrade-and-restore)
-on a clean schema-28 package. The earlier signed rehearsal covered schema 25.
-Follow [release procedures](RELEASE.md) separately. A merge does not install,
-sign or publish a release.
+Its allowance is spent. The blind supplier trial used separate Codex sessions
+and synthetic evidence. Before a live deployment, qualify the intended model
+route in isolation with an agreed budget for quality, latency and cost. Follow
+the [release procedure](RELEASE.md) and rehearse
+[upgrade and rollback](docs/vault-qualification.md#upgrade-and-restore) with the
+exact package. Keep the live profile and its backups separate.

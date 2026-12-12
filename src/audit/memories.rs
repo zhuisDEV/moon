@@ -38,6 +38,7 @@ fn publications(tx: &Transaction<'_>, scope: &str, out: &mut Records) -> Result<
 
 struct Revision {
     doc: i64,
+    uri: String,
     next: Option<i64>,
     id: String,
     record: Option<String>,
@@ -63,7 +64,7 @@ fn revisions(tx: &Transaction<'_>, scope: &str) -> Result<Vec<Revision>> {
            WHERE p.valid_until_ms IS NULL OR p.valid_until_ms>=n.valid_from_ms
          )
          SELECT d.id,m.superseded_by,coalesce('moon:rev:'||w.revision_nonce,'moon:document:'||d.id),
-           'moon:memory:'||w.record_nonce,m.memory_kind,d.body,m.observed_at_ms,m.valid_until_ms
+           'moon:memory:'||w.record_nonce,m.memory_kind,d.body,m.observed_at_ms,m.valid_until_ms,d.source_uri
          FROM history h JOIN documents d ON d.id=h.doc AND d.scope=?1 AND d.active=1 AND d.source_kind='memory'
          JOIN memory_items m ON m.document_id=d.id AND m.identity_scope=d.scope
          JOIN memory_audiences a ON a.scope=d.scope AND a.kind='private'
@@ -76,6 +77,7 @@ fn revisions(tx: &Transaction<'_>, scope: &str) -> Result<Vec<Revision>> {
         .query_map([scope], |r| {
             Ok(Revision {
                 doc: r.get(0)?,
+                uri: r.get(8)?,
                 next: r.get(1)?,
                 id: r.get(2)?,
                 record: r.get(3)?,
@@ -171,6 +173,15 @@ fn material(tx: &Transaction<'_>, scope: &str, r: Revision) -> Result<Option<Mat
             item["preceding_assistant_context"] =
                 json!({"text":reply,"attribution":"verified_delivered_assistant_reply"});
         }
+        if r.record.is_none() && sender_kind == "human" {
+            item["private_reference"] = json!(crate::private_vault::learned_citation_reference(
+                &r.uri,
+                row.get(0)?,
+                start,
+                end,
+                &quote,
+            )?);
+        }
         records.insert(citation.clone(), item);
         if let Some(nonce) = row.get::<_, Option<String>>(10)? {
             let id = format!("moon:evidence:{nonce}");
@@ -243,10 +254,16 @@ fn private_memories(tx: &Transaction<'_>, scope: &str, out: &mut Records) -> Res
         let next = r.next.and_then(|id| ids.get(&id));
         let mut refs = entry.citations.clone();
         refs.extend(next.cloned());
-        out.insert(r.id.clone(),json!({"id":r.id,"kind":"memory_revision","document_id":doc,
+        let mut revision = json!({"id":r.id,"kind":"memory_revision","document_id":doc,
             "memory_kind":r.kind,"record_identity":r.record,"text":r.text,"current":r.next.is_none(),
             "superseded_by":next,"observed_at_ms":r.observed,"valid_until_ms":r.until,
-            "citations":entry.citations,"references":refs}));
+            "citations":entry.citations,"references":refs});
+        if r.record.is_none() {
+            revision["private_reference"] = json!(crate::private_vault::learned_reference(
+                &r.uri, &r.kind, &r.text
+            )?);
+        }
+        out.insert(r.id, revision);
         out.extend(entry.records);
     }
     Ok(())

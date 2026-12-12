@@ -35,6 +35,14 @@ record can find its former peers. When A links to B and B links to C, Moon can
 send A and C for a new judgement. The existing links supply no proof of that
 third connection.
 
+Discovery keeps codes such as `RM-728` and `RM_728` distinct, including next to
+Chinese characters. It folds ASCII case and indexes each complete code once per
+record. The same scoped index helps find older correction targets. Previously
+indexed records with these codes refresh as the worker revisits them. A busy
+change queue can delay the idle scan. This refresh leaves the evidence, review
+decisions and schema unchanged.
+[Bilingual discovery results](vault-capacity.md#bilingual-identifier-discovery)
+
 Very common words can help rank a match but cannot trigger a model job on their
 own. With [daily limits](learning.md#daily-model-reservations), a term shared
 with just one other record carries more weight than a repeated phrase. When both

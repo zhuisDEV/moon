@@ -1,8 +1,8 @@
 # Changelog
 
-## 2.10.0 — unreleased vault candidate
+## 2.10.0 - 2026-12-12
 
-- [Automatic learning](docs/learning.md#automatic-learning-and-graph-maintenance)
+- [Automatic learning](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/learning.md#automatic-learning-and-graph-maintenance)
   can process verified turns and approved source and topic queues, judge links
   and organise categories. The Moon engine can capture turns with pre-reply
   recall disabled. With the memory slot off, personal WebChat intake verifies
@@ -13,33 +13,57 @@
   preset protects conversation intake from graph, knowledge and review traffic.
   Fallback calls spend separate reservations. Capped discovery favours
   distinctive subjects and reduces speculative comparisons.
-  [Continuous workload results](docs/vault-capacity.md)
+  [Continuous workload results](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-capacity.md)
 - Schema 27 checks stored links in bounded passes and nominates repairs when
   evidence changes. L1 now distinguishes exact identifiers, recognises shared
   Chinese phrases and can compare recent facts across languages. See the
-  [bilingual benchmark](docs/vault-judgement.md) for model-specific results.
+  [bilingual benchmark](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-judgement.md)
+  for model-specific results.
 - Discovery reduces repeated template work and gives stronger matches precedence
   when records have different identifiers. A correction during review can
   nominate the new version. Damaged proposals no longer block healthy reviews.
   L1 offers the short replacement format only for eligible facts.
-  [History replay and Astra trial](docs/vault-history.md)
+  [History replay and Astra trial](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-history.md)
 - Schema 26 prioritises changed records, distinctive terms and reviewed
   neighbours for graph discovery. Public search includes current links and
   optional automatic recall can follow one hop within the original budget.
   Public reads and fuzzy search use more selective SQLite lookups. Bounded
   search recognises unsegmented Chinese phrases. Reviewed links can survive when
   both records match directly.
+- Authenticated owners in unshared Control UI drafts on a dedicated personal
+  Gateway can search current private memories and cite the original behind a
+  correction. Private lookup can follow one independently reviewed link after a
+  literal match. Reconciled claims cite the latest supporting utterance. Public
+  and private lookup recognise subjects in Chinese questions such as
+  “金丰的付款条件是什么？”. See the
+  [three-session trial](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-judgement.md#three-session-supplier-trial).
 - Agents can search and open publications, make authenticated saves and
   corrections, follow reviewed links and browse reviewed categories with
   OpenClaw's built-in context engine. Nightly and weekly review have separate
   schedules. The Moon context engine remains selectable.
 - The local operator can export a single scope to an owner-only archive and
   verify it offline. Schema 25 retains the association between new weekly
-  approvals and the revisions they changed. [Audit guide](docs/vault-audit.md)
+  approvals and the revisions they changed.
+  [Audit guide](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/vault-audit.md)
 - Signed updater checks support the built-in context engine and preserve its
   selected memory provider across upgrade and rollback.
-- The release candidate requires serde_json 1.0.157 or later for its JSON
-  parsing fixes.
+- Graph discovery keeps identifiers such as `RM-728` intact beside Chinese text
+  and distinguishes hyphens from underscores. Existing postings refresh when the
+  worker revisits each record.
+- Moon requires serde_json 1.0.157 or later for its JSON parsing fixes.
+
+Moon 2.10.0 requires **OpenClaw 2026.12.7 or later**. Signed archives support
+macOS 13+ and GNU/Linux with glibc 2.35+ on arm64 and x86_64. The signed update
+accepts schemas **6–28** and migrates to **schema 28**. Use the installed binary
+to back up before upgrading. Keep the matching schema-21 backup and binary for
+rollback to 2.9.5. If your signed 2.9.5 installation uses OpenClaw’s built-in
+context engine, follow the
+[one-time vault bridge](https://github.com/zhuisDEV/moon/blob/v2.10.0/docs/updating.md#first-vault-release-from-an-installed-295-profile)
+to preserve your engine and memory selections.
+
+The six-file compatibility bundle includes the binary, adapter and managed
+OpenClaw skill. **Refresh separately installed copies of `SKILL.md`** and
+install any local guides from the same `v2.10.0` tag.
 
 ## 2.9.5 - 2026-12-07
 

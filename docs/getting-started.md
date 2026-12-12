@@ -1,14 +1,16 @@
 # Getting started with Moon
 
-Moon 2.10.0 is a vault release candidate for OpenClaw 2026.12.7 or later. It
-runs with the built-in context engine and the profile’s existing memory
-provider. For the currently released 2.9.5 engine, see the
+Moon 2.10.0 requires OpenClaw 2026.12.7 or later. It runs with the built-in
+context engine and your existing memory provider. Start with a
+[temporary vault](#try-moon-in-a-temporary-vault) or follow the
 [first installation](#first-installation-from-source) below. Existing
-installations use the [version-specific upgrade guide](updating.md).
+installations should
+[choose the upgrade path](updating.md#choose-the-upgrade-path) before making
+changes.
 
-## Try the 2.10.0 vault candidate
+## Try Moon in a temporary vault
 
-From the reviewed candidate checkout, build the binary and initialise a new
+From a reviewed `v2.10.0` checkout, build the binary and initialise a new
 temporary vault. Pass both paths so an inherited `MOON_DATABASE` cannot select
 another vault. The export below starts with an empty public collection.
 
@@ -35,11 +37,11 @@ OpenClaw conversation, use the
 starts a temporary Gateway with `legacy` selected, publishes a synthetic
 original, then checks that the agent can search, open and cite it. The
 [write rehearsal](vault-writes.md#isolated-verification) covers authenticated
-saves and corrections.
+saves, corrections and private recall from a fresh personal draft.
 
-## Before installing the released 2.9.5 engine
+## Before installing Moon
 
-You need OpenClaw **2026.9.2 or newer**, with a working model route and login.
+You need OpenClaw **2026.12.7 or newer**, with a working model route and login.
 The source installation below also needs Git, Rust stable and Cargo. Signed
 releases support macOS 13+ on Apple Silicon/Intel and GNU/Linux arm64/x86_64
 with glibc 2.35+. Deno is needed only for developer tests.
@@ -62,13 +64,13 @@ controlled [signed bootstrap](updating.md#v210-bootstrap-boundary).
 Clone the release into a new directory and build:
 
 ```bash
-git clone --branch v2.9.5 --depth 1 https://github.com/zhuisDEV/moon.git moon-2.9.5
-cd moon-2.9.5
+git clone --branch v2.10.0 --depth 1 https://github.com/zhuisDEV/moon.git moon-2.10.0
+cd moon-2.10.0
 cargo build --locked --release
 target/release/moon --json --version
 ```
 
-Check version `2.9.5`, the expected target/commit and `git_dirty: false`. This
+Check version `2.10.0`, the expected target/commit and `git_dirty: false`. This
 block refuses an existing runtime and installs a versioned layout:
 
 ```bash
@@ -78,7 +80,7 @@ if [ -e "$HOME/.moon" ] || [ -L "$HOME/.moon" ]; then
   echo 'Moon already exists; use the upgrade guide instead.' >&2
   exit 1
 fi
-moon_release="$HOME/.moon/releases/2.9.5"
+moon_release="$HOME/.moon/releases/2.10.0"
 install -d -m 700 "$HOME/.moon" "$HOME/.moon/releases" "$moon_release" \
   "$moon_release/bin" "$moon_release/openclaw-plugin" "$moon_release/skill" \
   "$moon_release/skill/docs" "$HOME/.moon/bin"
@@ -88,7 +90,7 @@ install -m 644 assets/openclaw-plugin/index.js assets/openclaw-plugin/package.js
   "$moon_release/openclaw-plugin/"
 install -m 644 SKILL.md "$moon_release/skill/SKILL.md"
 install -m 644 docs/*.md "$moon_release/skill/docs/"
-ln -s releases/2.9.5 "$HOME/.moon/current"
+ln -s releases/2.10.0 "$HOME/.moon/current"
 ln -s ../current/bin/moon "$HOME/.moon/bin/moon"
 ln -s current/openclaw-plugin "$HOME/.moon/openclaw-plugin"
 SH
@@ -105,20 +107,51 @@ moon --home "$HOME/.moon" --database "$HOME/.moon/state/moon.sqlite" init
 moon --json health
 ```
 
-Expect schema `21`, integrity `ok` and no logical violations. If a different
+Expect schema `28`, integrity `ok` and no logical violations. If a different
 `moon` is found, repair `PATH` first. Never follow an old binary's migration
 prompt against a newer database.
 
 ## Connect OpenClaw
 
-This step opts a profile into the released context engine. For vault
-development, use the [public vault rehearsal](public-vault.md) on an isolated
-profile with OpenClaw's built-in engine.
+Back up the configuration file reported by `openclaw config file` to a new
+private file with mode `0600`. Check the profile’s current context engine and
+memory provider. Choose **one** of the following configurations.
 
-Back up the configuration file reported by `openclaw config file` to a dated
-file with mode `0600`. The settings below select Moon as the 2.9.5 context
-engine, disable OpenClaw's native memory search and grant Moon's recall hook
-conversation access. Use them only on a profile intended to run that engine.
+### On-demand vault
+
+Use this path for OpenClaw’s built-in context engine (`legacy`). Keep your
+existing memory provider. If the profile restricts plugin loading, review its
+allowlist before enabling Moon. The public tools need no conversation-access or
+prompt-injection hook grants.
+
+```bash
+openclaw plugins install --link --no-enable "$HOME/.moon/openclaw-plugin"
+openclaw config set --batch-json '[
+  {"path":"plugins.entries.moon.enabled","value":true},
+  {"path":"plugins.slots.contextEngine","value":"legacy"},
+  {"path":"plugins.entries.moon.config","value":{
+    "moonPath":"~/.moon/bin/moon",
+    "moonHome":"~/.moon",
+    "mode":"lexical"
+  }}
+]'
+openclaw config validate
+openclaw plugins doctor
+openclaw gateway restart --safe
+```
+
+Check that the engine and memory provider stayed selected. If your tool policy
+restricts access, permit the
+[public vault tools](public-vault.md#openclaw-integration) for the intended
+agent. [Private recall](vault-writes.md#recall-in-a-personal-draft) requires a
+dedicated personal Gateway and an authenticated, unshared draft. Continue with
+[verification](#verify-the-installation).
+
+### Optional Moon context engine
+
+Only use this configuration if you want Moon to own the context engine. It
+disables OpenClaw’s native memory search and grants Moon’s recall hook
+conversation access and prompt injection.
 
 ```bash
 openclaw plugins install --link "$HOME/.moon/openclaw-plugin"
@@ -147,10 +180,10 @@ retains the compiled 3,500 default. First hybrid use downloads the local
 embedding model and may take longer. OpenClaw retains transcript compaction;
 local summarisation is a [separate option](compaction.md).
 
-Install the agent instructions and guides with
-[Refresh the agent skill](updating.md#refresh-the-agent-skill).
-
 ## Verify the installation
+
+For either setup,
+[install the agent instructions and guides](updating.md#refresh-the-agent-skill).
 
 ```bash
 moon --json --version
@@ -164,12 +197,19 @@ OpenClaw's `moonPath` and `command -v moon` should resolve to the same release.
 An empty new database is normal. Health should report integrity `ok`, zero
 logical violations and, once embeddings drain, no pending/failed/dead jobs.
 
-For one-to-one Discord recall with native memory disabled, use the
-`per-account-channel-peer` DM scope. Test with a fresh DM and a question that
-omits the answer to a known owner-only fact. Check that the DM's Moon context
-contains the memory and a room with an additional reader excludes it. A fact
-already visible in channel history can also reach the model through OpenClaw.
-Host filesystem, shell and cross-session tools have separate permissions. See
+For the on-demand vault, use a synthetic public record and verify that an agent
+can search for it, open its exact revision and cite it with the built-in engine
+selected. The
+[isolated rehearsal](public-vault.md#reproduce-on-the-stock-gateway) uses a
+temporary profile.
+
+For the optional Moon engine, verify automatic recall separately. For one-to-one
+Discord recall with native memory disabled, use the `per-account-channel-peer`
+DM scope. Test with a fresh DM and a question that omits the answer to a known
+owner-only fact. Check that the DM's Moon context contains the memory and a room
+with an additional reader excludes it. A fact already visible in channel history
+can also reach the model through OpenClaw. Host filesystem, shell and
+cross-session tools have separate permissions. See
 [Public and private memory](memory-privacy.md).
 
 Storage health does not prove a chat received memory. Follow the

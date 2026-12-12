@@ -4,11 +4,10 @@ This document describes the release process for Moon.
 
 ## Scope
 
-Use this process for tagged public releases. Moon **2.9.5** uses schema **21**
-and accepts signed updates from schemas **6–21**. The **2.10.0** candidate uses
-schema **28**, supports schemas **6–28** and targets OpenClaw **2026.12.7** or
-later. Rehearse migration on a copy and retain the schema-20 backup for rollback
-to 2.9.0. User installation and upgrade instructions are in
+Use this process for tagged public releases. Moon **2.10.0** uses schema **28**,
+supports schemas **6–28** and requires OpenClaw **2026.12.7** or later. Rehearse
+migration on a copy and retain the schema-21 backup for rollback to 2.9.5. User
+installation and upgrade instructions are in
 [Getting started](docs/getting-started.md) and [Updating](docs/updating.md).
 
 ## Pre-release Checklist
@@ -38,7 +37,9 @@ to 2.9.0. User installation and upgrade instructions are in
    - `deno lint assets/openclaw-plugin tools`
    - `sh tools/test-openclaw-adapter.sh "$PWD/target/release/moon"` (requires
      the real-binary integration tests in a temporary synthetic runtime)
-   - an isolated migration and real-binary adapter canary
+   - an isolated migration,
+     [signed vault upgrade and rollback rehearsal](docs/vault-qualification.md#upgrade-and-restore)
+     and real-binary adapter canary
    - review existing migration/restoration and real-model evidence against the
      unchanged runtime; do not repeat paid calls for documentation-only changes
 5. Keep development/release validation isolated with a temporary home.
@@ -72,7 +73,7 @@ and must advertise `6..=8`; advertising only `8..=8` would cause the existing
 schema-6 updater to reject the release before its transactional migration can
 run.
 
-Returning from Moon 2.9.5 to 2.9.0 requires the previous schema-20 database
+Returning from Moon 2.10.0 to 2.9.5 requires the previous schema-21 database
 backup. CI and the release workflow use **`--legacy-skill-only`** so older
 updaters, including 2.6.6, can read the bundle. The six signed payloads include
 binary, adapter and `SKILL.md`. Users copy supporting guides from the same tag;

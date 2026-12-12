@@ -314,6 +314,8 @@ fn unsegmented_han_phrases_match_only_current_reader_visible_wording() {
         assert_eq!(actual, expected, "{text}");
     };
     check(&s, "紫镜", &[id]);
+    check(&s, "紫镜的校准周期是多少？", &[id]);
+    check(&s, "蓝镜的校准周期是多少？", &[]);
     check(&s, "台紫镜每年", &[id]);
     check(&s, "蓝镜", &[]);
     check(&s, "紫镜 unrelated", &[]);
@@ -345,6 +347,115 @@ fn unsegmented_han_phrases_match_only_current_reader_visible_wording() {
     check(&s, "紫镜", &[id]);
     s.withdraw_publication(ACTOR, id).unwrap();
     check(&s, "紫镜", &[]);
+}
+
+#[test]
+fn public_codes_are_literal_even_when_fts_collapses_separators() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(root.path().join("state/moon.sqlite"), 8).unwrap();
+    let target = "取件码RM-728在南门，pickup by noon.";
+    for i in 0..7 {
+        store
+            .publish_memory(ACTOR, "fact", &format!("Pickup RM_728 at desk {i}."), None)
+            .unwrap();
+    }
+    store.publish_memory(ACTOR, "fact", target, None).unwrap();
+    for query in ["pickup rm-728", "RM-728", "核实RM-728的取件点"] {
+        let results = store.vault_search(query).unwrap();
+        assert_eq!(results.len(), 1, "{query}");
+        assert_eq!(results[0].excerpt, target);
+    }
+    assert!(store.vault_search("pickup RM-729").unwrap().is_empty());
+    assert!(store.vault_search("RM-728 RM_728").unwrap().is_empty());
+    let plain = "Pickup RM-728 at reception.";
+    store.publish_memory(ACTOR, "fact", plain, None).unwrap();
+    for query in ["RM-728", "pickup RM-728"] {
+        let hits = store.vault_search(query).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|h| h.excerpt == target));
+        assert!(hits.iter().any(|h| h.excerpt == plain));
+    }
+}
+
+#[test]
+fn multi_term_han_search_prefers_complete_matches_and_keeps_literal_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = Store::open(root.path().join("state/moon.sqlite"), 8).unwrap();
+    let full = "北站：紫镜 标定 仅限白天。";
+    let part = "库房的紫镜放在左侧。";
+    for text in [part, full, "北站的标定指南"] {
+        s.publish_memory(ACTOR, "fact", text, None).unwrap();
+    }
+    let hits = s.vault_search("紫镜 标定").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].excerpt, full);
+    let hits = s.vault_search("紫镜").unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().any(|h| h.excerpt == part));
+    assert_eq!(s.vault_search("紫镜 左侧").unwrap()[0].excerpt, part);
+}
+
+#[test]
+fn vault_search_ranks_distinct_subjects_in_a_natural_question() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(root.path().join("state/moon.sqlite"), 8).unwrap();
+    let target = "Lighthouse calibration marker: cobalt.";
+    store.publish_memory(ACTOR, "fact", target, None).unwrap();
+    for i in 0..6 {
+        store
+            .publish_memory(
+                ACTOR,
+                "fact",
+                &format!("The sensor is on the roof of the shed by the pond. Building {i}."),
+                None,
+            )
+            .unwrap();
+    }
+    let question = "What is the lighthouse calibration marker?";
+    let hits = store.vault_search(question).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].excerpt, target);
+
+    // Distinct subjects take precedence even when relevant words themselves repeat.
+    for i in 0..6 {
+        store
+            .publish_memory(
+                ACTOR,
+                "fact",
+                &format!("Lighthouse lighthouse lighthouse lighthouse watch number {i}."),
+                None,
+            )
+            .unwrap();
+    }
+    assert_eq!(store.vault_search(question).unwrap()[0].excerpt, target);
+    assert_eq!(
+        store
+            .vault_search("archived lighthouse calibration marker")
+            .unwrap()[0]
+            .excerpt,
+        target
+    );
+}
+
+#[test]
+fn vault_search_opens_an_unsegmented_chinese_phrase_in_context() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(root.path().join("state/moon.sqlite"), 8).unwrap();
+    let target = format!("{}我们约定蓝色标签用来标记库存。", "背景说明。".repeat(100));
+    let id = store.publish_memory(ACTOR, "fact", &target, None).unwrap()["document_id"]
+        .as_i64()
+        .unwrap();
+    for query in ["蓝色标签", "What is the 蓝色标签?"] {
+        let hits = store.vault_search(query).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].excerpt.contains("蓝色标签"));
+        assert_eq!(
+            store.vault_read(&hits[0].reference).unwrap().unwrap().text,
+            target
+        );
+    }
+    store.withdraw_publication(ACTOR, id).unwrap();
+    assert!(store.vault_search("蓝色标签").unwrap().is_empty());
 }
 
 #[test]

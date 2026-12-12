@@ -4,8 +4,7 @@ Moon gives agents persistent memory they can trace back to its sources. One Rust
 binary owns a SQLite database of evidence, claims, topics and search indexes.
 OpenClaw runs the models.
 
-**The 2.10.0 candidate can learn and build a knowledge graph in the
-background.** The
+**Moon 2.10.0 can learn and build a knowledge graph in the background.** The
 [automatic setup](docs/learning.md#automatic-learning-and-graph-maintenance)
 combines verified turn capture, extraction from approved sources, link review
 and weekly organisation. The worker rechecks evidence after changes and keeps
@@ -31,18 +30,19 @@ direction while both publications and their evidence remain available.
 `moon_browse` finds reviewed categories by current or former name. A
 self-contained request can go straight to the answer with OpenClaw's built-in
 engine. In a verified personal chat the optional `moon_write` tool also saves
-exact user wording and applies a correction against its expected revision.
-Eligible learning work survives a restart in SQLite. The candidate uses schema
-28 and targets OpenClaw 2026.12.7 or later.
+exact user wording and applies a correction against its expected revision. In a
+supported personal Control UI draft, an agent can search the owner’s current
+private memories and open a correction with its original evidence citation.
+Eligible learning work survives a restart in SQLite. Moon 2.10.0 uses schema 28
+and requires OpenClaw 2026.12.7 or later.
 [Public vault tools](docs/public-vault.md) ·
 [Writes and recovery](docs/vault-writes.md)
 
-Moon 2.9.5 ships the optional context engine for people who want Moon to select
-memories before a reply. The development build supports that option on the same
-vault. Set the plugin's `automaticRecall` to `false` to keep verified learning
-without pre-reply recall model calls. With native memory disabled, Moon can
-verify a personal WebChat message against the active sender and session before
-learning from the accepted turn. WebChat replies still use public context only.
+Select the optional Moon context engine to recall memories before a reply. Set
+the plugin's `automaticRecall` to `false` to keep verified learning without
+pre-reply recall model calls. With native memory disabled, Moon can verify a
+personal WebChat message against the active sender and session before learning
+from the accepted turn. WebChat replies still use public context only.
 [Run the bilingual graph pilot](docs/vault-field-pilot.md#bilingual-graph-pilot)
 ·
 [Model results and limitations](docs/vault-qualification.md#bilingual-graph-results)
@@ -63,25 +63,25 @@ can export one scope for offline human review.
 [Implementation plan](docs/implementation-plan.md)
 
 The [milestone 1 host baseline](docs/vault-host-baseline.md) exercises a public
-lookup through OpenClaw's built-in engine, measures the released engine in an
+lookup through OpenClaw's built-in engine, measures the previous engine in an
 isolated profile and tests what a restarted worker can recover. The probe is a
 developer fixture.
 
 ## Start here
 
-| Your situation                                 | Guide                                                                        |
-| ---------------------------------------------- | ---------------------------------------------------------------------------- |
-| Continue development on another computer       | [Developer handoff and next experiment](HANDOFF.md)                          |
-| Try the 2.10.0 vault candidate                 | [Isolated vault setup](docs/getting-started.md#try-the-2100-vault-candidate) |
-| First 2.9.5 installation                       | [Getting started](docs/getting-started.md)                                   |
-| Existing installation                          | [Upgrade checklist](docs/updating.md#upgrade-checklist)                      |
-| Try public vault lookup in an isolated profile | [Public search and exact reads](docs/public-vault.md)                        |
-| Agent instructions                             | [Refresh SKILL.md and its guides](docs/updating.md#refresh-the-agent-skill)  |
-| Check recall or learning                       | [Verification](docs/getting-started.md#verify-the-installation)              |
-| Capture articles or notes                      | [Source capture and review](docs/source-storage.md)                          |
-| Combine reviewed sources                       | [Topic synthesis](docs/topics.md)                                            |
+| Your situation                                 | Guide                                                                         |
+| ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| Continue development on another computer       | [Developer handoff](HANDOFF.md)                                               |
+| Try a temporary vault                          | [Isolated vault setup](docs/getting-started.md#try-moon-in-a-temporary-vault) |
+| First 2.10.0 installation                      | [Getting started](docs/getting-started.md)                                    |
+| Existing installation                          | [Choose the upgrade path](docs/updating.md#choose-the-upgrade-path)           |
+| Try public vault lookup in an isolated profile | [Public search and exact reads](docs/public-vault.md)                         |
+| Agent instructions                             | [Refresh SKILL.md and its guides](docs/updating.md#refresh-the-agent-skill)   |
+| Check recall or learning                       | [Verification](docs/getting-started.md#verify-the-installation)               |
+| Capture articles or notes                      | [Source capture and review](docs/source-storage.md)                           |
+| Combine reviewed sources                       | [Topic synthesis](docs/topics.md)                                             |
 
-**Moon 2.9.5 updates `SKILL.md`. Refresh every separately installed copy**,
+**Moon 2.10.0 updates `SKILL.md`. Refresh every separately installed copy**,
 including Codex or other agent folders. The updater refreshes its managed
 OpenClaw skill. The six-file compatibility bundle omits the supporting guides.
 Copy the guides from the same release using the
@@ -90,20 +90,21 @@ Copy the guides from the same release using the
 During a signed update, let Moon finish its Gateway readiness checks and any
 rollback before starting another update.
 
-## How 2.9.5 works
+## Automatic recall and learning
 
-When Moon is the selected context engine, eligible replies make a model call to
-plan recall. With eligible candidates, a second call selects supporting records
-before the answer. Moon checks the destination audience and returns only the
-selected evidence. For the public collection, verified one-to-one Discord recall
-and cross-channel ownership, see the [audience guide](docs/memory-privacy.md).
+When Moon is the selected context engine and automatic recall is enabled,
+eligible replies make a model call to plan recall. With eligible candidates, a
+second call selects supporting records before the answer. Moon checks the
+destination audience and returns only the selected evidence. For the public
+collection, verified one-to-one Discord recall and cross-channel ownership, see
+the [audience guide](docs/memory-privacy.md).
 
 L1 learns from eligible completed turns. Daily session L2 can reconcile a
 correction across original messages and is **disabled by default**. Both have
 independent model and reasoning settings. Source learning and topic compilation
-are explicit workflows with separate review of the exact proposed result.
-Withdrawing a source immediately invalidates its support and affected topics. A
-claim with other valid support can remain available.
+require approved scopes for automatic processing. Each proposal receives a
+separate review. Withdrawing a source immediately invalidates its support and
+affected topics. A claim with other valid support can remain available.
 [Learning](docs/learning.md) · [Sources](docs/source-storage.md) ·
 [Topics](docs/topics.md)
 
@@ -116,9 +117,10 @@ count are separate limits. See [packet comparison](docs/packet-selection.md) and
 ## Storage and safety
 
 - The default database is `~/.moon/state/moon.sqlite`.
-- Moon 2.9.5 accepts schemas **6–21** and migrates transactionally to schema
-  **21**. A human citation can link to the verified Discord reply it accepts.
-  Keep the schema-20 backup and matching executable for rollback to 2.9.0.
+- Moon 2.10.0 accepts schemas **6–28** and migrates transactionally to schema
+  **28**. Keep the schema-21 backup and matching executable for rollback to
+  2.9.5. Signed 2.9.5 installations using the built-in context engine need the
+  [one-time bridge](docs/updating.md#first-vault-release-from-an-installed-295-profile).
 - SQLite uses WAL with `synchronous=FULL`. Unix runtime directories and data
   files are owner-only.
 - `health` and source/topic inspection do not create or migrate storage. Normal

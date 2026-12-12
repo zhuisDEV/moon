@@ -53,6 +53,10 @@ revision reference or category name. Click a reference to reach its target, or
 follow **Referenced by** to see which decisions used that original. Record IDs
 join the three JSON Lines files for offline analysis.
 
+For a learned personal memory opened in a private chat, find the returned
+revision or evidence token in the `private_reference` field of the scoped memory
+or citation record. The citation links to its admitted original.
+
 | File              | What to inspect                                                                                                                                |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `manifest.json`   | Format version, database schema, exact scope, snapshot time, omission policy, record counts, file sizes and SHA-256 digests.                   |

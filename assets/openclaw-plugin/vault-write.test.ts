@@ -25,14 +25,19 @@ const context = {
   messageChannel: "webchat",
   assertInvocationCurrent() {},
 };
-function fixture(runtime: object, home: string, binary: string) {
+function fixture(
+  runtime: object,
+  home: string,
+  binary: string,
+  toolName = "moon_write",
+) {
   let create!: (ctx: Context) => Tool | null;
   moon.register({
     config: { plugins: { slots: { contextEngine: "legacy" } } },
     pluginConfig: { moonHome: home, moonPath: binary },
     runtime,
     registerTool(factory: { create: typeof create }, opts: { name: string }) {
-      if (opts.name === "moon_write") create = factory.create;
+      if (opts.name === toolName) create = factory.create;
     },
     registerContextEngine() {},
     registerCompactionProvider() {},
@@ -98,6 +103,15 @@ Deno.test({
     await Deno.mkdir(home);
     const people = new DatabaseSync(join(state, "openclaw.sqlite")),
       db = new DatabaseSync(join(agent, "openclaw-agent.sqlite"));
+    const cfg = {
+      gateway: {
+        auth: {
+          mode: "trusted-proxy",
+          trustedProxy: { allowUsers: ["owner@example.invalid"] },
+        },
+      },
+    };
+    let afterSearch: (() => void) | undefined;
     let vaultCommands = 0;
     async function run(argv: string[], opt: { input?: string } = {}) {
       assert.equal(argv[0], binary);
@@ -113,37 +127,43 @@ Deno.test({
       await writer.write(new TextEncoder().encode(opt.input ?? ""));
       await writer.close();
       const out = await child.output();
+      if (argv.includes("private-search")) afterSearch?.();
       return {
         code: out.code,
         stdout: new TextDecoder().decode(out.stdout),
         stderr: "",
       };
     }
-    const register = () =>
+    const register = (toolName = "moon_write") =>
       fixture(
         {
-          config: { current: () => ({}) },
+          config: { current: () => cfg },
           state: { resolveStateDir: () => host },
           agent: { resolveAgentDir: () => agent },
           system: { runCommandWithTimeout: run },
         },
         home,
         binary!,
+        toolName,
       );
     try {
       people.exec(
-        "CREATE TABLE user_profiles(id TEXT PRIMARY KEY,merged_into TEXT); CREATE TABLE user_profile_identities(provider TEXT, subject TEXT, profile_id TEXT);",
+        "CREATE TABLE user_profiles(id TEXT PRIMARY KEY,merged_into TEXT); CREATE TABLE user_profile_identities(provider TEXT, subject TEXT, profile_id TEXT); CREATE TABLE user_profile_emails(email TEXT, profile_id TEXT);",
       );
       people.prepare("INSERT INTO user_profiles VALUES(?,NULL)").run(profile);
+      people.prepare("INSERT INTO user_profile_emails VALUES(?,?)").run(
+        "owner@example.invalid",
+        profile,
+      );
       db.exec(
-        `CREATE TABLE session_nodes(session_key,current_session_id,entry_valid,entry_json,created_via,created_actor_type,created_actor_id);
+        `CREATE TABLE session_nodes(session_key,current_session_id,entry_valid,entry_json,created_via,created_actor_type,created_actor_id,owner_actor_type,owner_actor_id,project_id,parent_session_key,spawned_by,fork_source_session_key);
       CREATE TABLE transcript_event_identities(session_id,seq,message_idempotency_key,event_type);
       CREATE TABLE transcript_events(session_id,seq,event_json,event_zstd,event_utf8_bytes,message_role);
       CREATE TABLE session_transcript_active_events(session_id,event_seq);
 `,
       );
       db.prepare(
-        "INSERT INTO session_nodes VALUES(?,?,1,'{}','operator','human',?)",
+        "INSERT INTO session_nodes(session_key,current_session_id,entry_valid,entry_json,created_via,created_actor_type,created_actor_id) VALUES(?,?,1,'{}','operator','human',?)",
       ).run(
         sessionKey,
         sessionId,
@@ -236,6 +256,98 @@ Deno.test({
         )).details,
         correction.details,
       );
+      const asking = {
+        ...add(7, "What was the survey marker?"),
+        deliveryContext: { channel: "webchat", to: sessionKey },
+      };
+      const search = () =>
+        register("moon_private_search")(asking)!.execute("search", {
+          query: "survey marker",
+        });
+      const read = (reference: string) =>
+        register("moon_private_read")(asking)!.execute("read", { reference });
+      const setEntry = (entry: object) =>
+        db.prepare("UPDATE session_nodes SET entry_json=?").run(
+          JSON.stringify(entry),
+        );
+      for (
+        const entry of [
+          {},
+          { visibility: "shared" },
+          { visibility: "read-only" },
+          { visibility: "draft", publicShare: {} },
+          { visibility: "draft", lastChannel: "discord" },
+          { visibility: "draft", deliveryContext: { to: "elsewhere" } },
+          { visibility: "draft", incognito: true },
+        ]
+      ) {
+        setEntry(entry);
+        await assert.rejects(search, /private vault lookup failed/);
+      }
+      setEntry({ visibility: "draft" });
+      const found = (await search()).details as unknown as {
+        records: { reference: string }[];
+      };
+      assert.deepEqual(found.records.map((r) => r.reference), [
+        correction.details.record.revision,
+      ]);
+      assert.equal(
+        (await read(initial.details.record.revision)).details.record,
+        null,
+      );
+      const current = (await read(correction.details.record.revision)).details;
+      assert.deepEqual(Object.keys(current), ["record"]);
+      assert.equal(
+        (current.record as unknown as { citation: { reference: string } })
+          .citation.reference,
+        correction.details.citation.reference,
+      );
+      for (
+        const overrides of [
+          { deliveryContext: { channel: "discord" } },
+          { deliveryContext: { channel: "webchat", to: "another-session" } },
+          { requesterProfile: { id: "gateway-owner" } },
+          { backgroundRun: {} },
+          { messageChannel: "discord" },
+          { nativeChannelId: "foreign" },
+        ]
+      ) {
+        assert.equal(
+          register("moon_private_search")({ ...asking, ...overrides }),
+          null,
+        );
+      }
+      await assert.rejects(
+        register("moon_private_search")(asking)!.execute("bad", {
+          query: "survey",
+          reader: "other",
+        }),
+      );
+      for (
+        const changed of [
+          { visibility: "shared" },
+          { visibility: "draft", deliveryContext: { accountId: "other" } },
+          { visibility: "draft", deliveryContext: { threadId: "other" } },
+        ]
+      ) {
+        afterSearch = () => setEntry(changed);
+        await assert.rejects(search, /private vault lookup failed/);
+        afterSearch = undefined;
+        setEntry({ visibility: "draft" });
+      }
+      cfg.gateway.auth.trustedProxy.allowUsers = ["different@example.invalid"];
+      await assert.rejects(search, /private vault lookup failed/);
+      cfg.gateway.auth.trustedProxy.allowUsers = [
+        "owner@example.invalid",
+        "another@example.invalid",
+      ];
+      assert.equal(register("moon_private_search")(asking), null);
+      cfg.gateway.auth.trustedProxy.allowUsers = ["owner@example.invalid"];
+      people.prepare("INSERT INTO user_profiles VALUES('second-person',NULL)")
+        .run();
+      await assert.rejects(search, /private vault lookup failed/);
+      people.prepare("DELETE FROM user_profiles WHERE id='second-person'")
+        .run();
       db.prepare("UPDATE session_nodes SET created_actor_id='other'").run();
       await assert.rejects(
         register()({ ...second, requesterProfile: undefined })!.execute(

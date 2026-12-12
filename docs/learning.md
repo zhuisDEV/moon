@@ -2,9 +2,9 @@
 
 ## Automatic learning and graph maintenance
 
-In the 2.10.0 candidate the OpenClaw adapter runs one worker for the vault. It
-wakes at startup and once a minute, skips overlapping runs and resumes leased
-work in SQLite after a restart. The CLI alone starts no service.
+In Moon 2.10.0 the OpenClaw adapter runs one worker for the vault. It wakes at
+startup and once a minute, skips overlapping runs and resumes leased work in
+SQLite after a restart. The CLI alone starts no service.
 
 ### Prepare a rehearsal
 
@@ -159,19 +159,19 @@ token or billing limit. Check route and account costs separately.
 
 ## Released session learning
 
-In Moon 2.9.5, L1 extracts small, cited memories after an eligible completed
-OpenClaw turn. L2 revisits unprocessed evidence in daily batches, compares it
-with related memories and their original evidence, and proposes confirmations,
-corrections, exact-content merges, or review items. L2 is disabled by default.
-The [library design](master-plan.md#what-the-agents-do) extends these stages
-with automatic links, independent review of supported findings and weekly
-organisation. The development worker has a separate opt-in
+L1 extracts small, cited memories after an eligible completed OpenClaw turn. L2
+revisits unprocessed evidence in daily batches, compares it with related
+memories and their original evidence, and proposes confirmations, corrections,
+exact-content merges, or review items. L2 is disabled by default. The
+[library design](master-plan.md#what-the-agents-do) extends these stages with
+automatic links, independent review of supported findings and weekly
+organisation. The worker has a separate opt-in
 [weekly schedule, budget and review ledger](vault-weekly.md). The settings below
 apply to the released behaviour.
 
-The development build queues eligible L1 work in SQLite at intake. Provider
-failure leaves a recoverable job and the original user evidence. A separate
-vault-only worker can drain the queue with the built-in engine selected.
+Moon queues eligible L1 work in SQLite at intake. Provider failure leaves a
+recoverable job and the original user evidence. A separate vault-only worker can
+drain the queue with the built-in engine selected.
 [Schema 22 intake and recovery](vault-writes.md#recover-unfinished-learning)
 
 For first installation, use [getting started](getting-started.md). For an
@@ -196,9 +196,9 @@ recall. It is accessed through `source learning` and `source claims` and does
 not run on the L1/L2 scheduler. See the source workflow below and
 [source storage](source-storage.md) for its schema-10 contract.
 
-See the [development vault relationship workflow](vault-links.md) for background
-L1 linking, nightly L2 arbitration and independent review of enrolled source and
-topic proposals. The released engine workflow follows below.
+See the [vault relationship workflow](vault-links.md) for background L1 linking,
+nightly L2 arbitration and independent review of enrolled source and topic
+proposals. The released engine workflow follows below.
 
 ## Configure the two stages independently
 
@@ -688,8 +688,8 @@ against their original evidence before applying them.
 
 ## Reviewed learning from captured sources
 
-This section describes the manual workflow in 2.9.5. For the development worker
-and its separate scope permissions see
+This section describes the manual workflow. For the background worker and its
+separate scope permissions see
 [automatic learning and graph maintenance](#automatic-learning-and-graph-maintenance).
 
 Completed-session evidence and external sources carry different authority. An
@@ -747,22 +747,23 @@ does not compile topics.
 
 ## Before deploying to an existing runtime
 
-Moon 2.9.5 accepts schemas 6 through 21 and migrates to schema 21. The migration
-links a human citation to a verified delivered proposal when both exist. Keep
-the pre-upgrade schema-20 backup for rollback to 2.9.0. L1/L2 introduced schema
-8; source storage, reviewed learning and topics add schemas 9–11,
-retrieval-validity optimisation adds schema 12, and job diagnostics adds
-schema 13. Moon 2.8.0 adds the session retry ledger in schema 14, audience-bound
-learning in schema 15, and verified per-turn sender records in schema 16.
-Schemas 17–19 preserve original ownership, record reply-time room access and
-separate private learning by verified speaker. Schema 20 adds bot provenance and
-tracks linked Discord memory owners. Existing global evidence stays in the
-operator review collection. Back up with the currently installed pre-upgrade
-executable, export memories, and preserve the existing OpenClaw configuration
-and any `moon.toml` before an authorised deployment. The export is a generated
-view, not a replacement for the complete SQLite backup. Keep the previous binary
-and its matching database backup: an older binary must not open the newer
-schema.
+Moon 2.10.0 accepts schemas 6 through 28 and migrates to schema 28.
+[The migration guide](migration.md) covers recoverable intake, graph review and
+daily model reservations. Keep the pre-upgrade schema-21 backup for rollback to
+2.9.5. Schema 21 links a human citation to a verified delivered proposal when
+both exist. L1/L2 introduced schema 8; source storage, reviewed learning and
+topics add schemas 9–11, retrieval-validity optimisation adds schema 12, and job
+diagnostics adds schema 13. Moon 2.8.0 adds the session retry ledger in schema
+14, audience-bound learning in schema 15, and verified per-turn sender records
+in schema 16. Schemas 17–19 preserve original ownership, record reply-time room
+access and separate private learning by verified speaker. Schema 20 adds bot
+provenance and tracks linked Discord memory owners. Existing global evidence
+stays in the operator review collection. Back up with the currently installed
+pre-upgrade executable, export memories, and preserve the existing OpenClaw
+configuration and any `moon.toml` before an authorised deployment. The export is
+a generated view, not a replacement for the complete SQLite backup. Keep the
+previous binary and its matching database backup: an older binary must not open
+the newer schema.
 
 Validate a copy with the new binary, inspect the L2 preview and proposed
 actions, and verify the selected model route before enabling L2 in the live

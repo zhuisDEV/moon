@@ -11,6 +11,7 @@ pub mod memory;
 pub mod metrics;
 pub mod model;
 pub mod privacy;
+pub mod private_vault;
 pub mod publication;
 pub mod recall;
 pub mod redaction;

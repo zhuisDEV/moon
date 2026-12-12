@@ -1,4 +1,8 @@
-import { scheduledState, stageDiagnostics } from "./check-openclaw-moon.js";
+import {
+  modelRuntimeHealthy,
+  scheduledState,
+  stageDiagnostics,
+} from "./check-openclaw-moon.js";
 
 Deno.test("stage diagnostics identify the native Codex output limit for each learning stage", () => {
   for (
@@ -25,6 +29,30 @@ Deno.test("stage diagnostics identify the native Codex output limit for each lea
       stageDiagnostics({ ...settings, fallbackModel: null })
         .fallback_requested_effort !== null
     ) throw new Error("unexpected effort for disabled fallback");
+  }
+});
+
+Deno.test("model runtime health handles optional startup status on a ready gateway", () => {
+  const ready = { ok: true, coreReady: true };
+  const cases = [
+    [ready, true],
+    [{ ok: true, coreReady: false }, false],
+    [{ ok: false, coreReady: true }, false],
+    [{ ok: true }, false],
+    [{ coreReady: true }, false],
+    [{}, false],
+    [{ ...ready, modelRuntime: { degraded: false } }, true],
+    [{ ...ready, modelRuntime: { degraded: true } }, false],
+    [{ ...ready, modelRuntime: { degraded: "false" } }, false],
+    [{ ...ready, modelRuntime: {} }, false],
+    [{ ...ready, modelRuntime: null }, false],
+  ] as const;
+  for (const [gateway, expected] of cases) {
+    if (modelRuntimeHealthy(gateway) !== expected) {
+      throw new Error(
+        `unexpected model runtime health for ${JSON.stringify(gateway)}`,
+      );
+    }
   }
 });
 

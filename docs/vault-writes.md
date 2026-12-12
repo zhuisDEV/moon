@@ -1,8 +1,8 @@
 # Agent writes and recoverable learning
 
-The development build adds private saves and corrections to the SQLite vault in
-schema 22. Use a matching candidate binary and adapter in a temporary OpenClaw
-profile. The built-in context engine (`legacy`) supports the write tool.
+Moon supports private saves and corrections in its SQLite vault from schema 22.
+Use a matching binary and adapter in a temporary OpenClaw profile for testing.
+The built-in context engine (`legacy`) supports the write tool.
 
 ## Save and correct a record
 
@@ -39,6 +39,39 @@ author. Generic HTTP invocation, delegated or background turns, incognito
 sessions and unverifiable origins cannot commit a write. The SQLite commit binds
 a single request and receipt to its admitted source. If the response is lost
 after commit, replaying that source recovers the receipt.
+
+## Recall in a personal draft
+
+Allow `moon_private_search` and `moon_private_read` for the intended agent. Use
+a dedicated personal Gateway whose trusted proxy allows exactly one email
+identity, bound to its sole active personal profile. In Control UI, create a
+fresh, unshared draft owned by that person. Keep the context engine on its
+built-in setting and configure the Moon binary and home as for writes.
+
+1. Ask a question about a saved decision. The agent searches with
+   `moon_private_search({"query":"rehearsal seal"})`. Each match identifies a
+   current revision and includes a short excerpt.
+2. The agent passes the revision to `moon_private_read({"reference":"…"})`. The
+   record contains the current wording and a source quotation. Cite
+   `record.citation.reference` in the answer.
+3. After a correction, search again. A superseded revision yields a null exact
+   read. The chat tool accepts exact revision references. The trusted local CLI
+   also accepts a stable `moon:memory:` reference to follow an explicit write to
+   its current head.
+
+The adapter binds the request to the admitted human message, host profile and
+private destination. SQLite checks current ownership and original evidence
+before returning a record. Search covers the reader's own supported memories.
+Direct matches come first. If there is room among the five results, a literal
+match can also bring in a related record through one independently reviewed
+link. Fuzzy matches and identifier searches never expand. For a bilingual
+lookup, search the distinctive name, open both the alias and the current terms,
+and cite both sources. Ask for clarification if the name could refer to several
+suppliers. For a claim based on several messages, the quote comes from the most
+recent supporting utterance. An explicit save or correction retains its own
+receipt. The original source and any claim depending on it remain subject to
+withdrawal. The reply and tool results enter the private conversation history.
+Sharing that history later can disclose the delivered wording.
 
 ## Recover unfinished learning
 
@@ -107,10 +140,25 @@ vault_probe tools/vault-learning-probe.ts "$vault_node" "$vault_launcher" "$vaul
 
 On OpenClaw 2026.12.7 (`717efdc`), a signed-in Control UI chat issued the save
 and correction twice each. It received one record identity, two revisions and
-two distinct source citations. Replaying both original input events into the
-selected Moon engine returned two duplicate acknowledgements and queued no L1
-work. The same test profile could search public records over the generic HTTP
-route, which denied the private write.
+two distinct source citations. A fresh draft searched Moon, opened the returned
+revision and delivered the random corrected identifier with the citation from
+the correction receipt. Replaying the original input events returned duplicate
+acknowledgements and queued no L1 work. The generic HTTP route searched public
+records and denied all three private tools.
+
+By default, the writer and recall model are local scripted fixtures. To run one
+fresh recall chat on Sol with authorised account credits, use the same Gateway
+and binary paths plus the absolute Codex plugin, executable and signed-in home
+paths. The writer remains local. The native process uses a temporary Codex home
+with access to the selected account's sign-in.
+
+```sh
+deno run --no-config --no-remote --no-prompt --allow-read --allow-write \
+  --allow-run="$vault_node,$vault_moon,$codex_bin" --allow-net=127.0.0.1 \
+  tools/vault-writes-probe.ts --allow-account-credits \
+  "$pilot_native_codex_home" "$codex_plugin" "$codex_bin" \
+  "$vault_node" "$vault_launcher" "$vault_moon"
+```
 
 A vault-only Gateway with a deliberately failing local learning provider
 answered an ordinary question in one model request. A fresh Gateway on the same

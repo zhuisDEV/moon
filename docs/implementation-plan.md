@@ -24,18 +24,22 @@ real-model trials remain open. [Judgement results](vault-judgement.md) ·
 **Status on 10 December 2026.** Milestone 1 is complete for the isolated
 OpenClaw 2026.12.5 Gateway. The [host baseline](vault-host-baseline.md) records
 which routes support public lookup and why private lookup and automatic capture
-remain gated. Milestone 2 public search and exact reads pass their functional
-tests on OpenClaw 2026.12.7. The vault also met its local ordinary-turn latency
-budgets in three 60-pair trials and a repeat of the original mixed workload.
-Milestone 3 adds scoped agent writes and recoverable L1 intake in schema 22.
-Milestone 4 adds reviewed links, backlinks and nightly L2 review in schema 23.
-Milestone 5 adds opt-in weekly organisation and scoped change history in
-schema 24. Milestone 6 adds scoped offline audit bundles and weekly receipt
-provenance in schema 25. See the [qualification results](vault-qualification.md)
-for supported workflows and the remaining field-evaluation boundary. Passive
-capture on unverified routes stays gated. The baseline is Moon 2.9.5, schema 21,
-at `10e13d4`. Use the [master plan](master-plan.md) for product decisions and
-the [architecture](architecture.md) for storage, authority and host boundaries.
+remain gated on those routes. The candidate now supports private recall in an
+owner’s authenticated Control UI draft on a single-user Gateway.
+[Private recall](vault-writes.md#recall-in-a-personal-draft)
+
+Milestone 2 public search and exact reads pass their functional tests on
+OpenClaw 2026.12.7. The vault also met its local ordinary-turn latency budgets
+in three 60-pair trials and a repeat of the original mixed workload. Milestone 3
+adds scoped agent writes and recoverable L1 intake in schema 22. Milestone 4
+adds reviewed links, backlinks and nightly L2 review in schema 23. Milestone 5
+adds opt-in weekly organisation and scoped change history in schema 24.
+Milestone 6 adds scoped offline audit bundles and weekly receipt provenance in
+schema 25. See the [qualification results](vault-qualification.md) for supported
+workflows and the remaining field-evaluation boundary. Passive capture on
+unverified routes stays gated. The baseline is Moon 2.9.5, schema 21, at
+`10e13d4`. Use the [master plan](master-plan.md) for product decisions and the
+[architecture](architecture.md) for storage, authority and host boundaries.
 Milestones 1–6 build and qualify the vault. Maintain compatibility and fix
 regressions in the selectable Moon context engine throughout this work. Its
 enhancement review follows vault acceptance.
@@ -224,11 +228,11 @@ the features ship. Recommend vault-on-demand for new profiles once retrieval,
 ordinary-turn latency, privacy, learning, offline audit and recovery pass their
 checks. Existing profiles keep their engine selection on upgrade.
 
-The development updater preserves the built-in engine and the selected memory
+The Moon 2.10.0 updater preserves the built-in engine and the selected memory
 provider across signed updates and rollback. Its checks compare the effective
-Gateway slots with the original profile. The released 2.9.5 updater still
-requires `contextEngine=moon` and `memory=none` for its own update path.
-[Version-specific guidance](updating.md#development-vault-updater)
+Gateway slots with the original profile. The 2.9.5 updater still requires
+`contextEngine=moon` and `memory=none` for its own update path.
+[Version-specific guidance](updating.md#choose-the-upgrade-path)
 
 **Development acceptance.** Use vault on demand for new development profiles.
 The scoped export, retry, privacy, retrieval, ordinary-turn latency and restore

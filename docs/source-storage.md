@@ -2,7 +2,7 @@
 
 Moon retains selected text and provenance in SQLite, then supports reviewed
 extraction of verbatim source claims. Source storage and learning were added by
-schemas 9 and 10. Moon 2.9.5 uses schema 21. For first installation, start with
+schemas 9 and 10. Moon 2.10.0 uses schema 28. For first installation, start with
 [getting started](getting-started.md); for an existing runtime, follow
 [updating](updating.md) before using these commands. Editing or building a
 checkout does not update an installed runtime.
@@ -16,17 +16,18 @@ claims have been accepted.
 `source import` is different from `ingest`: it preserves immutable revisions
 instead of updating an indexed document. A captured body does not enter current
 search, context packets, embeddings, completed-session evidence or L1/L2.
-Eligible captures create durable source jobs. In Moon 2.9.5 preparation,
-submission and operator acceptance are required before supported claims can join
-recall. The CLI commands make no model calls and start no automatic worker. The
-subsequent [topic workflow](topics.md) compiles accepted claims with explicit
-dependencies and separate review; source extraction itself remains verbatim.
+Eligible captures create durable source jobs. In the manual workflow,
+preparation, submission and operator acceptance are required before supported
+claims can join recall. The CLI commands make no model calls and start no
+automatic worker. The subsequent [topic workflow](topics.md) compiles accepted
+claims with explicit dependencies and separate review; source extraction itself
+remains verbatim.
 
-In the development vault a scope listed in `learning.auto_process_scopes` allows
-the worker to extract from eligible queued captures automatically. Import with
-`--allow-learning` only when this use is authorised. Reference-only captures
-stay excluded. A separate nightly reviewer checks the exact proposal and
-originals before acceptance. The manual workflow below remains available.
+A scope listed in `learning.auto_process_scopes` allows the worker to extract
+from eligible queued captures automatically. Import with `--allow-learning` only
+when this use is authorised. Reference-only captures stay excluded. A separate
+nightly reviewer checks the exact proposal and originals before acceptance. The
+manual workflow below remains available.
 [Automatic setup](learning.md#automatic-learning-and-graph-maintenance) ·
 [Nightly review](vault-links.md)
 

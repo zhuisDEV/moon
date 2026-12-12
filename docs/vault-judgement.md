@@ -177,3 +177,42 @@ The versioned inputs are [the core cases](../tools/vault-judgement-cases.ts),
 [new facts](../tools/vault-judgement-controls.ts) and
 [identifier controls](../tools/vault-judgement-codes.ts).
 [Scoring tests](../tools/vault-judgement.test.ts) run without models.
+
+## Three-session supplier trial
+
+On 12 December 2026, three new temporary schema-28 vaults each received three
+synthetic messages from one verified speaker in separate sessions. Session dates
+were 2, 4 and 6 November, with reconciliation on a simulated 20 November. Fresh
+Codex sessions answered blinded batches of the adapter's intake, reconciliation,
+proposal and review prompts. The CLI prepared the work and committed each
+validated reply. A separate reader saw only the private records and the
+question. We checked the returned references against the exact reads and checked
+that a second reader could neither search for nor open the records.
+
+- The first speaker said “The new supplier is Golden Harvest.”, then
+  “金丰就是我们上次谈的那家供应商。” and finally “They've changed payment terms
+  to 45 days.” Intake skipped the pronoun. Reconciliation used all three
+  originals. The question was “金丰的付款条件是什么？”.
+- The second speaker changed Sea Lantern's terms from 30 to 60 days, after
+  identifying the supplier as 海灯. Only the replacement remained current.
+- The third speaker named Silver Maple and Eastern Cove, then gave both Chinese
+  aliases and said “They now give us 14 days to pay.” The reader had to leave
+  the individual terms for 银枫 unknown.
+
+Searching the short alias worked, but the original full questions missed. The
+first exact read also quoted the older alias because the curator had inserted
+that citation last. The initial reader abstained on that case. We kept the
+learned databases unchanged and repeated the reads after fixing subject matching
+and citation order. Each full question then returned the same records as the
+short name. A fresh reader gave 45 and 60 days, cited the original terms and
+aliases, and abstained for 银枫. Both rounds denied the second reader access.
+
+The first run used 35 model decisions including three answers, with 145,398
+prompt bytes and 6,548 reply bytes. The three repeat answers used 3,230 and 372
+bytes respectively. These are UTF-8 payloads. The trial used no separately
+billed provider route. It measures a small sample with simulated dates. Live
+host latency, provider billing and reliability across models remain unmeasured.
+
+[Deterministic regressions](../tests/vault_alias.rs) cover the independent
+review, re-open, correction, citation order and access checks. Re-run with
+`cargo test --locked --test vault_alias --test cli_vault`.

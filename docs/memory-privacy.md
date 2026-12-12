@@ -1,8 +1,11 @@
 # Public and private memory
 
-Moon 2.9.5 uses schema 21. It checks ownership independently for saved facts,
+Moon 2.10.0 uses schema 28. It checks ownership independently for saved facts,
 original messages and delivered replies used as evidence. See the
-[migration and rollback guide](migration.md#schema-21-delivered-reply-citations).
+[migration and rollback guide](migration.md).
+
+For private on-demand tools and their personal draft requirements, see
+[private lookup](vault-writes.md#recall-in-a-personal-draft).
 
 ## Personal OpenClaw profile
 
@@ -240,7 +243,7 @@ cannot enter audience-based recall or learning. Other operator collections
 remain available through the local administrative CLI.
 
 All examples below assume that `moon_copy` points to the rehearsal directory and
-`candidate` to the 2.9.5 binary. The database path is explicit so an inherited
+`candidate` to the 2.10.0 binary. The database path is explicit so an inherited
 environment variable cannot select the live database.
 
 ```sh

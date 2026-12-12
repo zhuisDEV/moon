@@ -16,10 +16,11 @@ This product direction was agreed on 10 December 2026. The
 [architecture](architecture.md) describes the boundary with Moon 2.9.5. The
 [implementation plan](implementation-plan.md) tracks delivery and acceptance.
 The development build implements public search and exact reads, private
-user-directed saves and corrections, durable L1 intake, reviewed links and
-weekly category and topic review, and scoped offline audit bundles.
-[Public tools](public-vault.md) · [Writes and recovery](vault-writes.md) ·
-[Weekly review](vault-weekly.md) · [Offline audit](vault-audit.md)
+user-directed saves and corrections, private lookup in verified personal drafts,
+durable L1 intake, reviewed links and weekly category and topic review, and
+scoped offline audit bundles. [Public tools](public-vault.md) ·
+[Writes and recovery](vault-writes.md) · [Weekly review](vault-weekly.md) ·
+[Offline audit](vault-audit.md)
 
 The [automatic workflow](learning.md#automatic-learning-and-graph-maintenance)
 added on 12 December 2026 lets the agent learn from verified turns, process

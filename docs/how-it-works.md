@@ -1,13 +1,13 @@
 # How Moon works
 
-An agent in the development build can search public facts and skills on demand
-and open a cited revision with `moon_read`. The
-[public vault guide](public-vault.md) describes when to look something up and
-how publication withdrawal affects a read. The candidate also supports explicit
-private saves and corrections, and records eligible L1 work atomically with its
-source so a restarted worker can finish it. Reviewed links and backlinks are
-available through `moon_links`. The nightly worker independently checks complex
-relationships against current original evidence. With
+An agent using Moon 2.10.0 can search public facts and skills on demand and open
+a cited revision with `moon_read`. The [public vault guide](public-vault.md)
+describes when to look something up and how publication withdrawal affects a
+read. Moon also supports explicit private saves and corrections, and records
+eligible L1 work atomically with its source so a restarted worker can finish it.
+Reviewed links and backlinks are available through `moon_links`. The nightly
+worker independently checks complex relationships against current original
+evidence. With
 [automatic maintenance](learning.md#automatic-learning-and-graph-maintenance)
 the worker also processes authorised source and topic jobs. Changed records,
 uncommon terms and existing neighbours suggest pairs for review. Search can show
@@ -15,13 +15,13 @@ current links and optional pre-reply recall can follow one hop.
 [Vault relationship review](vault-links.md)
 [Schema 22 writes and recovery](vault-writes.md)
 
-The workflows below describe the released 2.9.5 context engine. It turns
-eligible completed work into cited memories for later turns. SQLite stores the
-evidence, memories, indexes, citations and runtime state. FTS5 and statically
-linked `sqlite-vec` provide search. See the [master plan](master-plan.md) for
-the proposed agent-managed library.
+The workflows below describe the optional Moon context engine. It turns eligible
+completed work into cited memories for later turns. SQLite stores the evidence,
+memories, indexes, citations and runtime state. FTS5 and statically linked
+`sqlite-vec` provide search. See the [master plan](master-plan.md) for the
+proposed agent-managed library.
 
-Moon 2.9.5 uses database schema 21. For installation, start with
+Moon 2.10.0 uses database schema 28. For installation, start with
 [getting started](getting-started.md); for an existing runtime, follow
 [updating](updating.md), including its `SKILL.md` refresh guidance.
 
@@ -270,8 +270,8 @@ in-memory persistence and an owner-preserving
 `agent:<owner>:internal-session-effects:incognito-<id>` key. Native Codex
 recognises that shape as an ephemeral thread. Helpers have tools disabled,
 reject ambiguous owner selection, and never reuse the live conversation's
-transcript. This requires OpenClaw 2026.9.2 or newer, which the signed release
-manifest enforces. It retains existing model routing without adding
+transcript. Moon 2.10.0 requires OpenClaw 2026.12.7 or newer, which the signed
+release manifest enforces. It retains existing model routing without adding
 model-override permissions for the newer `llm.complete` capability.
 
 For eligible temporary failures, the adapter tries an enabled fallback once.

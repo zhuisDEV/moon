@@ -7,16 +7,16 @@ owner instructions. The [reviewed baseline](topic-baseline.md) establishes why
 qualifications, disagreement, expiry and packet budgets need explicit checks.
 Its synthetic comparison is not a production quality or performance claim.
 
-Moon 2.9.5 uses schema 21. Topic storage was introduced by schema 11. Start with
-[getting started](getting-started.md) or [updating](updating.md) if the
+Moon 2.10.0 uses schema 28. Topic storage was introduced by schema 11. Start
+with [getting started](getting-started.md) or [updating](updating.md) if the
 installed command does not expose `moon topic`. Updating does not enable
 automatic source or topic processing.
 
-In the development vault, add the exact scope to `learning.auto_process_scopes`
-to compile queued topic definitions automatically. The worker uses the existing
-approved inputs. A separate nightly reviewer checks the exact proposal and
-originals before acceptance. Weekly organisation can also form categories
-without a topic definition. The operator workflow remains available.
+Add the exact scope to `learning.auto_process_scopes` to compile queued topic
+definitions automatically. The worker uses the existing approved inputs. A
+separate nightly reviewer checks the exact proposal and originals before
+acceptance. Weekly organisation can also form categories without a topic
+definition. The operator workflow remains available.
 [Automatic setup](learning.md#automatic-learning-and-graph-maintenance) ·
 [Nightly review](vault-links.md)
 
@@ -224,10 +224,10 @@ fingerprint. Application purges those copies in the same transaction while
 retaining non-content tombstones and identifiers. Deletion still cannot erase
 backups, filesystem snapshots or material already provided to a host model.
 
-In the schema 24 development vault, scheduled weekly review can refine the
-interpretations in a current topic. It retains the factual blocks, original
-citations and unresolved questions. The topic history records the revision and
-weekly reason. [Weekly review](vault-weekly.md)
+Scheduled weekly review can refine the interpretations in a current topic. It
+retains the factual blocks, original citations and unresolved questions. The
+topic history records the revision and weekly reason.
+[Weekly review](vault-weekly.md)
 
 Scope remains a logical filter, not an ACL against the local database owner.
 Topics add no provider login or encryption at rest. Prose from all source and

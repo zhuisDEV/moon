@@ -888,6 +888,8 @@ Deno.test("plugin manifest is a strict context-engine manifest", async () => {
     "moon_links",
     "moon_browse",
     "moon_write",
+    "moon_private_search",
+    "moon_private_read",
   ]);
   assertEquals(manifest.toolMetadata.moon_write, {
     optional: true,
