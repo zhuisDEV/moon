@@ -6,7 +6,7 @@ is for an existing Moon runtime. For the data changes, see
 
 ## Development vault updater
 
-The schema-25 development updater supports a profile using OpenClaw’s built-in
+The schema-28 development updater supports a profile using OpenClaw’s built-in
 context engine with its existing memory provider. It checks the Gateway’s
 applied selections before switching releases and verifies the adapter and its
 registered tools after restart. Vault mode requires zero Moon conversation

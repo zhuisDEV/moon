@@ -12,18 +12,32 @@ runtime remains `~/.moon`, the database remains `~/.moon/state/moon.sqlite`, and
 the OpenClaw plugin ID remains `moon`. Runtime settings in `moon.toml` survive
 updates; migration does not enable L2, call a model or create a new login.
 
-The development vault candidate uses **schema 25**. New weekly approvals retain
-explicit links to the affected category and topic revisions. Earlier approvals
-retain their original evidence and history. Schema 24 added weekly review
-receipts, category revisions and successor mappings to schema 23, which
-introduced reviewed relationships. Schema 22 introduced explicit writes and
-recoverable intake. The weekly queue discovers existing eligible records.
-Migration preserves publication references and reviewed links. Rehearse
-`moon --home <temporary-home> init` on a copy of the backup from the previous
-version, then verify search, exact reads and pending work. To roll back, pair
-the previous binary with its own backup (schema 21 for release 2.9.5, or schema
-24 for the milestone 5 candidate). Retain the candidate database separately if
-it has accepted new writes or learning work. [Vault workflow](public-vault.md)
+The development candidate uses **schema 28**. The new migration adds an empty
+ledger of daily worker call reservations, grouped by task with separate fallback
+counts. It preserves jobs, leases and the graph audit cursor. Earlier calls
+cannot be counted retrospectively. To roll back to the previous candidate, use
+its schema-27 backup with its matching binary.
+
+Schema 27 added a cursor and counters for periodic relationship checks in the
+existing database. Schema 26 queues existing relationship candidates for
+incremental indexing, preserves pending reviews and adds no model permissions.
+An enabled worker processes the backlog alongside new arrivals. The term index
+is local to this vault.
+
+Schema 25 weekly approvals retain explicit links to the affected category and
+topic revisions. Earlier approvals retain their original evidence and history.
+Schema 24 added weekly review receipts, category revisions and successor
+mappings to schema 23, which introduced reviewed relationships. Schema 22
+introduced explicit writes and recoverable intake. The weekly queue discovers
+existing eligible records. Migration preserves publication references and
+reviewed links. Put a copy of the previous version's backup in a temporary home
+and run
+`moon --home "$vault_home" --database "$vault_home/state/moon.sqlite" init`
+against that copy. Verify search, exact reads and pending work. To roll back,
+pair the previous binary with its own backup (schema 21 for release 2.9.5, or
+schema 24 for the milestone 5 candidate). Retain the candidate database
+separately if it has accepted new writes or learning work.
+[Vault workflow](public-vault.md)
 
 Moon 2.7.0 updated bundled SQLite from 3.51.3 to patched 3.54.1. The engine
 upgrade does not add a Moon schema migration or change the vector model. Keep

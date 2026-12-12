@@ -6,6 +6,72 @@ local `target/` reports and frozen binaries are not distributed release assets.
 Use the versioned runners to regenerate synthetic corpora. The 8,000-character
 recommendation is explicit configuration, not a change to the compiled default.
 
+## Schema 26 public lookup and graph discovery
+
+On 12 December 2026, two local release-mode runs per build compared `75a111b`
+(schema 25) with the schema-26 candidate on an Apple M1, macOS arm64. Each used
+its own temporary SQLite vault with one chunk per publication, 384 configured
+dimensions and no embeddings or provider calls. The table shows the ranges of
+**p50 / p95 milliseconds** across those runs. Machine load varied, particularly
+in the first control run.
+
+| Publications | Warm API operation | Schema 25                  | Schema 26                 |
+| ------------ | ------------------ | -------------------------- | ------------------------- |
+| 1,000        | Targeted search    | 0.597–0.911 / 1.931–3.411  | 0.076–0.080 / 0.113–0.333 |
+| 1,000        | Broad search       | 3.33–5.09 / 17.10–18.96    | 0.50–0.53 / 0.87–1.94     |
+| 1,000        | No match           | 6.78–8.81 / 11.91–26.63    | 3.53–4.28 / 4.20–8.70     |
+| 1,000        | Exact read         | 0.505–0.785 / 1.647–2.493  | 0.006 / 0.008–0.022       |
+| 10,000       | Targeted search    | 0.608–1.028 / 0.833–2.896  | 0.079–0.083 / 0.146–0.364 |
+| 10,000       | Broad search       | 6.90–9.13 / 9.99–36.31     | 4.37–5.51 / 6.20–26.80    |
+| 10,000       | No match           | 30.70–38.42 / 39.19–103.81 | 10.00–14.95 / 12.51–34.95 |
+| 10,000       | Exact read         | 0.528–0.909 / 0.723–3.671  | 0.007 / 0.008–0.029       |
+
+Run `cargo run --locked --release --example vault_public_benchmark` at each
+revision. The runner warms each query three times, then measures 16 rounds of
+English, accented and Chinese lookups. In every run at each size, 160/160
+targeted queries returned the intended first result, 160/160 exact reads matched
+and 48/48 no-hit queries abstained. All 16 broad searches and 16 withdrawn reads
+passed their content checks. The timings cover warm in-process public lexical
+retrieval including fallback. They exclude process launch, the Gateway, model
+calls and answer delivery. The 10,000-record broad-search p95 ranges overlap.
+With 16 samples the measured p95 is the slowest observation in each run.
+
+After the timed control cases the candidate adds two records sharing a survey
+code. With 10,000 existing publications still awaiting discovery, the first
+claim returned the intended pair in 6.06–8.27 ms. A scripted judgement then
+created the link. A two-hit search with both directions and citations took
+0.197–0.234 ms at p50 and 0.324–0.884 ms at p95 across the two runs. Withdrawal
+hid the link immediately. This checks one pair amid a backlog. It does not
+estimate graph coverage, relevance in a densely linked vault or real model
+accuracy.
+
+A further schema-26 run on the same machine after adding bounded Han phrase
+matching retained 160/160 correct first hits, 160/160 exact reads and 48/48
+abstentions at each size. At 10,000 publications, targeted search took 0.067 /
+0.089 ms (p50 / p95), and the two linked hits took 0.193 / 0.240 ms. The
+[Gateway pilot](vault-field-pilot.md#bilingual-graph-pilot) separately reports
+cold CLI calls and model decisions on a tiny private vault.
+
+## Schema 27 retrieval check
+
+A 12 December 2026 release-mode rerun on the same Apple M1 Mac used the same
+public lexical benchmark, one chunk per publication, 384 configured dimensions
+and no embedding provider. Timings show warm p50 / p95 in milliseconds. The
+two-hit graph check adds two records after the main run.
+
+| Active publications | Targeted      | Broad         | No hit        | Exact read    | Two linked hits |
+| ------------------- | ------------- | ------------- | ------------- | ------------- | --------------- |
+| 1,000               | 0.069 / 0.077 | 0.410 / 0.481 | 3.222 / 3.436 | 0.006 / 0.006 | 0.178 / 0.433   |
+| 10,000              | 0.059 / 0.078 | 3.348 / 3.513 | 6.840 / 7.172 | 0.006 / 0.006 | 0.179 / 0.188   |
+
+Both sizes preserved 160/160 first results, 160/160 exact reads and 48/48
+abstentions. The first graph preparation at 10,000 records took 2.099 ms. This
+single run checks for regressions. Differences between machines or runs can
+reflect background load. See [judgement measurements](vault-judgement.md) for
+separate end-to-end CLI and model timings.
+
+## Earlier measurement protocol
+
 Moon reports warm query latency through `benchmark`. Performance claims must
 include corpus size, chunk count, vector dimensions, provider, query mode, build
 profile, and hardware.
@@ -31,10 +97,12 @@ The `hash` provider makes repeatable local vector benchmarks possible without
 network latency. Retrieval-quality approval must use the intended production
 embedding model and a representative query set.
 
-Suggested command:
+Use a temporary vault already populated with a representative synthetic corpus.
+Set `vault_home` to its directory before running the benchmark.
 
 ```bash
-cargo run --release -- --home /tmp/moon-shadow benchmark \
+cargo run --locked --release -- --home "${vault_home:?set a temporary vault home}" \
+  --database "$vault_home/state/moon.sqlite" benchmark \
   --query "representative memory query" \
   --mode hybrid \
   --provider hash \

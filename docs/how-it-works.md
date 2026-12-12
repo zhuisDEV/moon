@@ -7,7 +7,11 @@ how publication withdrawal affects a read. The candidate also supports explicit
 private saves and corrections, and records eligible L1 work atomically with its
 source so a restarted worker can finish it. Reviewed links and backlinks are
 available through `moon_links`. The nightly worker independently checks complex
-relationships against current original evidence.
+relationships against current original evidence. With
+[automatic maintenance](learning.md#automatic-learning-and-graph-maintenance)
+the worker also processes authorised source and topic jobs. Changed records,
+uncommon terms and existing neighbours suggest pairs for review. Search can show
+current links and optional pre-reply recall can follow one hop.
 [Vault relationship review](vault-links.md)
 [Schema 22 writes and recovery](vault-writes.md)
 

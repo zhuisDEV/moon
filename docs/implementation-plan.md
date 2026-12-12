@@ -1,5 +1,26 @@
 # Moon library implementation plan
 
+For a fresh checkout, the next experiment and remaining release checks, see the
+[developer handoff](../HANDOFF.md).
+
+**12 December 2026.** The schema-28 candidate adds
+[daily model reservations and lower-volume discovery](vault-capacity.md). Under
+the 14-day synthetic workload, all 28 current links were reachable and the queue
+drained by the last input day. Keep deployment on hold until the intended host
+route is tested on fresh ambiguous material with a verified usage budget.
+
+**Earlier schema-27 qualification.** The schema-27 candidate adds rotating
+citation checks and correction recovery to the
+[automatic workflow](learning.md#automatic-learning-and-graph-maintenance). The
+bilingual evaluation separates model decisions, stored outcomes and reader
+permissions. The first expanded reasoning trial met the link, update and privacy
+thresholds. The Apple system model failed the link check. Keep mandatory review
+for the automatic preset. The [shared history trial](vault-history.md) recovered
+all 24 delayed corrections and all 24 links under a fixed review budget. A
+six-request native Astra trial passed one case. Production cost and longer
+real-model trials remain open. [Judgement results](vault-judgement.md) ·
+[Retrieval measurements](performance.md)
+
 **Status on 10 December 2026.** Milestone 1 is complete for the isolated
 OpenClaw 2026.12.5 Gateway. The [host baseline](vault-host-baseline.md) records
 which routes support public lookup and why private lookup and automatic capture

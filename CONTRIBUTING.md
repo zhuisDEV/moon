@@ -13,6 +13,9 @@ When contributing:
 
 ## Development
 
+For the current candidate, start with the [developer handoff](HANDOFF.md). It
+includes a fresh checkout, an isolated regression run and the next experiment.
+
 Requirements:
 
 1. Rust stable

@@ -29,7 +29,7 @@ Explicit writes stay in their speaker's private scope. The tool returns opaque
 references to the chat. Public `moon_search` and `moon_read` continue to expose
 only explicit publications. The local operator can inspect the saved wording,
 historical revisions, cited source spans and owners with
-`moon --home "$rehearsal_home" --json vault history --reference "$record_reference"`.
+`moon --home "$rehearsal_home" --database "$rehearsal_home/state/moon.sqlite" --json vault history --reference "$record_reference"`.
 A stale correction requires the user to resolve the conflict and issue a new
 instruction against the current revision.
 
@@ -41,6 +41,14 @@ a single request and receipt to its admitted source. If the response is lost
 after commit, replaying that source recovers the receipt.
 
 ## Recover unfinished learning
+
+For automatic intake without planning and selecting memories before each reply,
+use the Moon engine with `automaticRecall: false` and `learningEnabled: true`.
+The
+[automatic configuration](learning.md#automatic-learning-and-graph-maintenance)
+also enables nightly and weekly review. The built-in engine can resume jobs
+already admitted to the vault. It cannot infer the original readers of an
+arbitrary transcript.
 
 The selected Moon engine submits verified, accepted user evidence through its
 existing `commitTurn` path. The Rust recorder commits the scrubbed evidence, its
@@ -62,9 +70,9 @@ the job outcome together. A lost apply receipt can be replayed. Pre-upgrade
 evidence has no L1 processing receipt and does not get requeued by migration.
 
 In the rehearsal home, run
-`moon --home "$rehearsal_home" --json learning status` and inspect `l1_jobs` for
-pending work, retries, leases and completions. A successful L2 reconciliation
-can also retire the corresponding L1 job.
+`moon --home "$rehearsal_home" --database "$rehearsal_home/state/moon.sqlite" --json learning status`
+and inspect `l1_jobs` for pending work, retries, leases and completions. A
+successful L2 reconciliation can also retire the corresponding L1 job.
 
 **Passive capture in vault mode remains gated.** The stock Gateway's persisted
 user input and completion identify who submitted it and how execution ended.

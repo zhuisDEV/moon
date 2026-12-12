@@ -4,7 +4,27 @@ Moon gives agents persistent memory they can trace back to its sources. One Rust
 binary owns a SQLite database of evidence, claims, topics and search indexes.
 OpenClaw runs the models.
 
-**The 2.10.0 release candidate lets an OpenClaw agent consult Moon on demand.**
+**The 2.10.0 candidate can learn and build a knowledge graph in the
+background.** The
+[automatic setup](docs/learning.md#automatic-learning-and-graph-maintenance)
+combines verified turn capture, extraction from approved sources, link review
+and weekly organisation. The worker rechecks evidence after changes and keeps
+private material within its scope. Choose whether to recall before each reply or
+leave lookups to the answering agent.
+
+The automatic preset reserves separate daily model allowances for conversation
+intake, link discovery, source and topic proposals, and review. A busy graph
+cannot spend the intake allowance. See the
+[daily limits](docs/learning.md#daily-model-reservations) and
+[continuous workload results](docs/vault-capacity.md).
+
+Moon checks stored links in small batches. When a fact changes, it can find its
+previous neighbours and ask for a new judgement. The quality of those judgements
+depends on the model. See the [bilingual evaluation](docs/vault-judgement.md)
+and [144-turn history and six-request Astra trial](docs/vault-history.md) before
+choosing a worker. The history replay runs offline. The small Astra trial leaves
+production cost and sustained accuracy open.
+
 `moon_search` finds explicitly published facts and skills. `moon_read` opens the
 exact cited wording. `moon_links` follows reviewed connections in either
 direction while both publications and their evidence remain available.
@@ -13,21 +33,28 @@ self-contained request can go straight to the answer with OpenClaw's built-in
 engine. In a verified personal chat the optional `moon_write` tool also saves
 exact user wording and applies a correction against its expected revision.
 Eligible learning work survives a restart in SQLite. The candidate uses schema
-25 and targets OpenClaw 2026.12.7 or later.
+28 and targets OpenClaw 2026.12.7 or later.
 [Public vault tools](docs/public-vault.md) ·
 [Writes and recovery](docs/vault-writes.md)
 
 Moon 2.9.5 ships the optional context engine for people who want Moon to select
 memories before a reply. The development build supports that option on the same
-vault. Further engine improvements come up for consideration after the vault
-passes its reliability checks.
+vault. Set the plugin's `automaticRecall` to `false` to keep verified learning
+without pre-reply recall model calls. With native memory disabled, Moon can
+verify a personal WebChat message against the active sender and session before
+learning from the accepted turn. WebChat replies still use public context only.
+[Run the bilingual graph pilot](docs/vault-field-pilot.md#bilingual-graph-pilot)
+·
+[Model results and limitations](docs/vault-qualification.md#bilingual-graph-results)
 
-The vault worker judges straightforward links with L1. Its nightly L2 review
-checks complex connections and contradictions against the originals. Agents can
+The vault worker proposes links with L1. In a new automatic setup every proposal
+awaits an independent nightly L2 check against both originals. Existing
+configurations retain the earlier policy for straightforward links. Agents can
 cite both accounts and identify an inference in their answer. Weekly L2 can
 merge or split categories and refine topic interpretations against original
-evidence. It is off by default. An operator can export one scope for offline
-human review. [Links and nightly review](docs/vault-links.md) ·
+evidence. Plain `config init` leaves nightly and weekly review off. An operator
+can export one scope for offline human review.
+[Links and nightly review](docs/vault-links.md) ·
 [Weekly review](docs/vault-weekly.md) ·
 [Download and read an audit bundle](docs/vault-audit.md) ·
 [Final vault checks](docs/vault-qualification.md)
@@ -44,6 +71,7 @@ developer fixture.
 
 | Your situation                                 | Guide                                                                        |
 | ---------------------------------------------- | ---------------------------------------------------------------------------- |
+| Continue development on another computer       | [Developer handoff and next experiment](HANDOFF.md)                          |
 | Try the 2.10.0 vault candidate                 | [Isolated vault setup](docs/getting-started.md#try-the-2100-vault-candidate) |
 | First 2.9.5 installation                       | [Getting started](docs/getting-started.md)                                   |
 | Existing installation                          | [Upgrade checklist](docs/updating.md#upgrade-checklist)                      |

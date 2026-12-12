@@ -6,7 +6,7 @@ This document describes the release process for Moon.
 
 Use this process for tagged public releases. Moon **2.9.5** uses schema **21**
 and accepts signed updates from schemas **6–21**. The **2.10.0** candidate uses
-schema **25**, supports schemas **6–25** and targets OpenClaw **2026.12.7** or
+schema **28**, supports schemas **6–28** and targets OpenClaw **2026.12.7** or
 later. Rehearse migration on a copy and retain the schema-20 backup for rollback
 to 2.9.0. User installation and upgrade instructions are in
 [Getting started](docs/getting-started.md) and [Updating](docs/updating.md).
@@ -60,7 +60,7 @@ cargo run --locked --example moon-release -- bundle \
   --binary target/release/moon \
   --minimum-os-version 13.0 \
   --database-schema-min 6 \
-  --database-schema-max 25 \
+  --database-schema-max 28 \
   --legacy-skill-only \
   --output-dir /path/to/release-staging
 ```

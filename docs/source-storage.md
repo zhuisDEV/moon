@@ -16,16 +16,18 @@ claims have been accepted.
 `source import` is different from `ingest`: it preserves immutable revisions
 instead of updating an indexed document. A captured body does not enter current
 search, context packets, embeddings, completed-session evidence or L1/L2.
-Eligible captures create durable source jobs. Explicit preparation, submission
-and operator acceptance are required before supported source-derived claims can
-join recall. The CLI commands make no model calls and start no automatic worker.
-The subsequent [topic workflow](topics.md) compiles accepted claims with
-explicit dependencies and separate review; source extraction itself remains
-verbatim.
+Eligible captures create durable source jobs. In Moon 2.9.5 preparation,
+submission and operator acceptance are required before supported claims can join
+recall. The CLI commands make no model calls and start no automatic worker. The
+subsequent [topic workflow](topics.md) compiles accepted claims with explicit
+dependencies and separate review; source extraction itself remains verbatim.
 
-In the development vault an owner can enrol a new proposal for independent
-nightly review. The worker checks the exact proposal and its original evidence
-before acceptance. The operator workflow below remains available.
+In the development vault a scope listed in `learning.auto_process_scopes` allows
+the worker to extract from eligible queued captures automatically. Import with
+`--allow-learning` only when this use is authorised. Reference-only captures
+stay excluded. A separate nightly reviewer checks the exact proposal and
+originals before acceptance. The manual workflow below remains available.
+[Automatic setup](learning.md#automatic-learning-and-graph-maintenance) ·
 [Nightly review](vault-links.md)
 
 ## Capture a source
@@ -220,7 +222,7 @@ submits a result for review. Its response contains the job ID, result hash and
 proposal count, not the source body or lease token. It never accepts, rejects,
 withdraws or deletes on behalf of a model. Provider errors become fixed failure
 codes; cancellation releases the attempt when possible, with lease expiry as
-recovery. No source timer or automatic worker is installed.
+recovery. Calling this tool does not start a worker.
 
 The same submission interface accepts a manually authored synthetic proposal:
 
